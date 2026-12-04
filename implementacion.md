@@ -72,6 +72,15 @@ Este documento establece la especificación técnica, diseño de arquitectura y 
   - [11.4 Código](#114-código)
   - [11.5 Decisiones](#115-decisiones)
   - [11.6 Verificación](#116-verificación)
+- [12. SEARCH-03: Calificación en los Listados](#12-search-03-calificación-en-los-listados)
+  - [12.1 Origen de los Datos](#121-origen-de-los-datos)
+  - [12.2 Dónde Aparece](#122-dónde-aparece)
+  - [12.3 Verificación](#123-verificación)
+- [13. SEARCH-04: Búsqueda de Usuarios](#13-search-04-búsqueda-de-usuarios)
+  - [13.1 Esquema: `users_search`](#131-esquema-users_search)
+  - [13.2 Consulta `SearchUsers` (`db/queries/social.sql`)](#132-consulta-searchusers-dbqueriessocialsql)
+  - [13.3 Código](#133-código)
+  - [13.4 Verificación](#134-verificación)
 
 ---
 
@@ -229,8 +238,24 @@ FREQBLOG_API_KEY=""
 # faltar ninguna en el resultado local.
 SEARCH_FALLBACK_THRESHOLD=0.8
 
+# Tiempo máximo que la búsqueda espera a Spotify para completar imágenes de
+# artistas y portadas que faltan; lo que no alcanza lo completa un worker.
+SEARCH_ENRICH_BUDGET="2s"
+
 # Orígenes del frontend permitidos por CORS (separados por coma, sin "/" final).
 CORS_ALLOWED_ORIGINS="http://localhost:5173"
+
+# Versión vigente de los Términos de Servicio y la Política de Privacidad. Se
+# guarda en user_consents en cada registro; actualizarla al publicar nuevos.
+TERMS_VERSION="2026-11-12"
+
+# Zona IANA con la que el feed "Para ti" (GET /api/v1/feed?tab=popular) agrupa
+# las reseñas por día cuando el cliente no envía ?tz=.
+FEED_DEFAULT_TIMEZONE="America/Mazatlan"
+
+# Cada cuánto se recalculan las sugerencias de usuarios (GET /api/v1/users/suggestions).
+# También se puede forzar con `make suggestions-refresh`.
+SUGGESTIONS_REFRESH_INTERVAL="1h"
 
 # Correos de cuenta (recuperación de contraseña y verificación de email).
 # Origen del frontend al que apuntan los enlaces (default: primer origen de CORS).
@@ -839,16 +864,19 @@ Estructura de directorios:
 ```text
 junkbox-backend/
 ├── .env.template                # plantilla de variables de entorno (copiar a .env)
-├── main.go                      # invoca cmd.Execute()
+├── Dockerfile                   # imágenes `server` y `migrate` (una sola instancia, §8)
+├── main.go                      # invoca cmd.Execute(); importa time/tzdata (HOME-04)
 ├── cmd/
 │   ├── root.go                  # CLI Cobra, flag --config
-│   └── server.go                # subcomando `server`: arma dependencias, purga denylist, shutdown elegante
+│   ├── server.go                # subcomando `server`: arma dependencias, workers, purgas periódicas, shutdown elegante
+│   └── suggestions.go           # HOME-05: subcomando `suggestions refresh`
 ├── config/
-│   └── config.go                # DATABASE_URL, JWT_SECRET (≥32), ACCESS/REFRESH_TOKEN_TTL, HTTP_ADDR; F3: SPOTIFY_*, FREQBLOG_API_KEY, SEARCH_FALLBACK_THRESHOLD; CORS_ALLOWED_ORIGINS
+│   ├── config.go                # DATABASE_URL, JWT_SECRET (≥32), ACCESS/REFRESH_TOKEN_TTL, HTTP_ADDR; F3: SPOTIFY_*, FREQBLOG_API_KEY, SEARCH_FALLBACK_THRESHOLD, SEARCH_ENRICH_BUDGET; CORS_ALLOWED_ORIGINS; AUTH-02: FRONTEND_URL, *_TTL, MAIL_*, SMTP_*; AUTH-03: TERMS_VERSION; HOME-04: FEED_DEFAULT_TIMEZONE; HOME-05: SUGGESTIONS_REFRESH_INTERVAL
+│   └── config_test.go
 ├── db/
-│   ├── docker-compose.yml
+│   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
 │   ├── migrations/
-│   ├── queries/                 # song_metadata.sql, users.sql, refresh_tokens.sql, revoked_tokens.sql, catalog.sql (F3), ratings.sql y reviews.sql (F4)
+│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05)
 │   ├── scripts/                 # ingest_songs.sql, truncate_all.sql, backfill_artists.sql (F3)
 │   └── seed/
 ├── internal/
@@ -856,55 +884,93 @@ junkbox-backend/
 │   │   ├── primary/
 │   │   │   └── http/
 │   │   │       ├── dto/
-│   │   │       │   ├── auth_dto.go
-│   │   │       │   └── review_dto.go             # F4
+│   │   │       │   ├── auth_dto.go               # incluye los cuerpos de AUTH-02
+│   │   │       │   └── review_dto.go             # F4 y comentarios (HOME-04)
 │   │   │       ├── middleware/
 │   │   │       │   ├── auth_middleware.go        # AuthMiddleware + RevocationChecker
 │   │   │       │   └── auth_middleware_test.go
+│   │   │       ├── handlers_account.go           # AUTH-02: recuperación de contraseña y verificación de correo
+│   │   │       ├── handlers_account_test.go
 │   │   │       ├── handlers_auth.go
-│   │   │       ├── handlers_music.go             # F3: /music/search, tracks, artists, albums
+│   │   │       ├── handlers_auth_test.go
+│   │   │       ├── handlers_comments.go          # HOME-04: comentarios (métodos de SocialHandler)
+│   │   │       ├── handlers_home.go              # HOME-01: /home
+│   │   │       ├── handlers_home_test.go
+│   │   │       ├── handlers_music.go             # F3: /music/search, tracks, artists, albums; SEARCH-02: discografía
 │   │   │       ├── handlers_ratings.go           # F4: /ratings
 │   │   │       ├── handlers_reviews.go           # F4: /reviews
+│   │   │       ├── handlers_social.go            # HOME-04: feed, perfiles, seguidores, Me gusta; HOME-05 y SEARCH-04: /users/suggestions y /users/search
 │   │   │       ├── router.go                     # rutas + CORS (go-chi/cors) restringido a CORS_ALLOWED_ORIGINS
 │   │   │       └── router_test.go
 │   │   └── secondary/
 │   │       ├── freqblog/                         # F3: audio features (reemplazo de Spotify)
 │   │       │   ├── client.go
 │   │       │   └── client_test.go
+│   │       ├── logmailer/                        # AUTH-02: MAIL_DRIVER=log (escribe los correos en la consola)
+│   │       │   └── mailer.go
 │   │       ├── postgres/
+│   │       │   ├── account_tx.go                 # AUTH-02: transacciones de tokens de correo + outbox
 │   │       │   ├── catalog_importer.go           # F3: importación transaccional desde Spotify
-│   │       │   └── db.go                         # pool database/sql + pgx, con ping
+│   │       │   ├── catalog_importer_test.go      # integración (TEST_DATABASE_URL)
+│   │       │   ├── comment_remover.go            # HOME-04: borrado lógico o físico de comentarios
+│   │       │   ├── db.go                         # pool database/sql + pgx, con ping
+│   │       │   ├── outbox.go                     # AUTH-02: ClaimDueEmails y marcado en la misma transacción
+│   │       │   ├── recommendation_store.go       # HOME-01: transacción con iterative_scan
+│   │       │   ├── registration_tx.go            # AUTH-03: usuario + user_consents en una transacción
+│   │       │   ├── suggestion_store.go           # HOME-05: recálculo por lotes
+│   │       │   ├── tx.go
+│   │       │   └── users_search_test.go          # SEARCH-04: integración (TEST_DATABASE_URL)
 │   │       ├── security/
 │   │       │   ├── hasher.go
 │   │       │   ├── jwt.go
 │   │       │   └── jwt_test.go
-│   │       └── spotify/                          # F3: Client Credentials + /v1/search
+│   │       ├── smtp/                             # AUTH-02: MAIL_DRIVER=smtp (Mailpit, Resend)
+│   │       │   ├── mailer.go
+│   │       │   └── mailer_test.go
+│   │       └── spotify/                          # F3: Client Credentials + /v1/search; SEARCH-02: álbumes del artista y pistas
 │   │           ├── client.go
 │   │           └── client_test.go
 │   ├── core/
 │   │   ├── domain/
-│   │   │   ├── music.go         # F3: Track, Artist, Album, SearchResult, Imported*, EmbeddingJob
-│   │   │   ├── review.go        # F4: Target, Rating, Review, ReviewPage, ErrForbidden, ErrReviewAlreadyExists
-│   │   │   └── user.go          # UserProfile, TokenPair, AccessClaims, errores de dominio
+│   │   │   ├── email.go             # AUTH-02
+│   │   │   ├── music.go             # F3: Track, Artist, Album, SearchResult, Imported*, EmbeddingJob, EnrichmentJob
+│   │   │   ├── recommendation.go    # HOME-01: HomeFeed, HomeSection, RecommendationSeed, HomeItem
+│   │   │   ├── review.go            # F4: Target, Rating, Review, ReviewPage, RatingStats, ErrForbidden, ErrReviewAlreadyExists
+│   │   │   ├── social.go            # HOME-04, HOME-05 y SEARCH-04: FeedPage, PublicProfile, FollowPage, Comment, SuggestionPage, UserSearchResult
+│   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio
 │   │   ├── ports/
-│   │   │   ├── auth_ports.go    # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager
-│   │   │   ├── music_ports.go   # F3: CatalogStore, CatalogImporter, MusicProvider, AudioFeaturesProvider, EmbeddingStore, EmbeddingQueue
-│   │   │   └── review_ports.go  # F4: TargetResolver, RatingStore, ReviewStore
+│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager
+│   │   │   ├── mail_ports.go            # AUTH-02: Mailer y stores de tokens de correo y outbox
+│   │   │   ├── music_ports.go           # F3: CatalogStore, CatalogImporter, MusicProvider, AudioFeaturesProvider, EmbeddingStore, EmbeddingQueue
+│   │   │   ├── recommendation_ports.go  # HOME-01: RecommendationStore
+│   │   │   ├── review_ports.go          # F4: TargetResolver, RatingStore, ReviewStore
+│   │   │   └── social_ports.go          # HOME-04/05: FeedStore, SocialStore, CommentStore, CommentRemover, SuggestionStore, SuggestionRefresher
 │   │   └── services/
-│   │       ├── audio_features_worker.go       # F3
-│   │       ├── audio_features_worker_test.go
-│   │       ├── auth_service.go
-│   │       ├── auth_service_test.go
-│   │       ├── music_service.go               # F3 (+ ResolveTarget, F4)
-│   │       ├── music_service_test.go
+│   │       ├── account_email_service.go       # AUTH-02 (+ _test)
+│   │       ├── artist_discography.go          # SEARCH-02 (+ _test)
+│   │       ├── audio_features_worker.go       # F3 (+ _test)
+│   │       ├── auth_service.go                # (+ _test)
+│   │       ├── catalog_enricher.go            # §4.8: imágenes y álbumes desde Spotify
+│   │       ├── catalog_enrichment_worker.go   # §4.8: respaldo en segundo plano (+ _test)
+│   │       ├── comment_service.go             # HOME-04 (+ _test)
+│   │       ├── cursor.go                      # HOME-04: cursores opacos keyset
+│   │       ├── email_outbox_worker.go         # AUTH-02 (+ _test)
+│   │       ├── emails.go                      # AUTH-02: render de plantillas
+│   │       ├── feed_service.go                # HOME-04 (+ _test)
+│   │       ├── music_service.go               # F3 (+ ResolveTarget y SummarizeTarget, F4/HOME-02) (+ _test)
 │   │       ├── rating_service.go              # F4
-│   │       ├── review_service.go              # F4
-│   │       └── review_service_test.go
+│   │       ├── recommendation_service.go      # HOME-01 (+ _test)
+│   │       ├── review_service.go              # F4 (+ _test)
+│   │       ├── social_service.go              # HOME-04 y SEARCH-04 (+ _test)
+│   │       ├── suggestion_service.go          # HOME-05: servicio y worker (+ _test)
+│   │       ├── track_enrichment.go            # enriquecimiento compartido (búsqueda, Inicio)
+│   │       └── templates/                     # AUTH-02: correos HTML y texto
 │   └── store/
 │       └── sqlc/                # generado por `make sqlc`
 ├── Makefile
 ├── README.md
 ├── implementacion.md
+├── docs/solicitudes.md          # registro de solicitudes del frontend
 ├── sqlc.yaml
 └── go.mod
 ```
@@ -923,7 +989,7 @@ Puertos (`internal/core/ports/auth_ports.go`):
 - `PasswordHasher`: `Hash` / `Compare` (bcrypt).
 - `TokenManager`: `GenerateAccess(userID, username)`, `ParseAccess(token) (*domain.AccessClaims, error)`, `TTL()`.
 
-Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `ErrUserAlreadyExists`, `ErrInvalidRefresh`, `ErrRefreshReuse` y el tipo `*ValidationError`, cuyo mensaje se devuelve al cliente.
+Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `ErrUserAlreadyExists`, `ErrInvalidRefresh`, `ErrRefreshReuse`, `ErrInvalidEmailToken` (AUTH-02, §5) y el tipo `*ValidationError`, cuyo mensaje se devuelve al cliente.
 
 **Métodos de `AuthService`:**
 
@@ -941,7 +1007,8 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Normaliza el `identifier` a minúsculas y busca por email si contiene `@`, o por username si no.
    - Si el usuario no existe, compara igualmente la contraseña contra un hash bcrypt fijo, para que la respuesta tarde lo mismo y no revele qué cuentas existen. Usuario inexistente y contraseña incorrecta devuelven el mismo `ErrInvalidCredentials`.
    - Emite el par de tokens con una familia nueva.
-3. `Refresh(ctx, rawRefreshToken) (*TokenPair, error)`:
+3. `Refresh(ctx, rawRefreshToken, claims) (*TokenPair, error)`:
+   - `claims` son los del access token anterior, que el handler exige en `Authorization: Bearer` y valida con `ParseAccessAllowExpired` (firma correcta, aunque `exp` haya vencido). Sin él responde 401: sin la llave vieja no se entrega una nueva. La ruta está fuera del grupo con `AuthMiddleware` justamente para admitir el token expirado.
    - Calcula el SHA-256 del token y lo busca en `refresh_tokens`. Si no existe o expiró, devuelve `ErrInvalidRefresh`.
    - **Detección de reuso:** si el token ya estaba revocado, revoca toda la familia (`RevokeRefreshTokenFamily`) y devuelve `ErrRefreshReuse`.
    - **Carrera de rotación doble:** si `RevokeRefreshToken` afecta 0 filas (otra petición lo rotó entre la lectura y la revocación), se trata como reuso.
@@ -953,7 +1020,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Enviar un refresh token ya revocado después del logout dispara la detección de reuso y revoca su familia; es intencional.
 5. `Me(ctx, claims) (*UserProfile, error)`: resuelve el perfil a partir de `claims.UserID`. Si el usuario ya no existe, devuelve `ErrInvalidCredentials` (401).
 
-`UserProfile` (JSON): `id`, `username`, `email`, `display_name` (string o `null`), `avatar_url` (string o `null`) y `created_at`.
+`UserProfile` (JSON): `id`, `username`, `email`, `display_name` (string o `null`), `avatar_url` (string o `null`), `email_verified` (AUTH-02) y `created_at`.
 
 ---
 
@@ -1006,7 +1073,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Inyecta los `*domain.AccessClaims` en el `context.Context` de la petición (`ClaimsFromContext`).
 4. **Router (`router.go`):**
 
-   Antes de las rutas se monta `cors.Handler` (`go-chi/cors`) con los orígenes de `CORS_ALLOWED_ORIGINS` (por defecto `http://localhost:5173`), métodos `GET`/`POST`/`OPTIONS`, cabeceras `Authorization` y `Content-Type`, y sin credenciales (la auth no usa cookies). `config.Load` rechaza una lista vacía, comodines y orígenes con ruta. Además, `go-chi/cors` trata una lista vacía como "todos los orígenes", así que el router la convierte en "ninguno".
+   Antes de las rutas se monta `cors.Handler` (`go-chi/cors`) con los orígenes de `CORS_ALLOWED_ORIGINS` (por defecto `http://localhost:5173`), métodos `GET`/`POST`/`PUT`/`DELETE`/`OPTIONS` (`PUT` y `DELETE` desde la Fase 4), `Max-Age` de 300 s, cabeceras `Authorization` y `Content-Type`, y sin credenciales (la auth no usa cookies). `config.Load` rechaza una lista vacía, comodines y orígenes con ruta. Además, `go-chi/cors` trata una lista vacía como "todos los orígenes", así que el router la convierte en "ninguno".
 
    ```go
    r.Get("/healthz", ...) // 200 "ok"
@@ -1015,7 +1082,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
        // Endpoints Públicos
        r.Post("/auth/register", opts.Auth.Register)
        r.Post("/auth/login", opts.Auth.Login)
-       r.Post("/auth/refresh", opts.Auth.Refresh)
+       r.Post("/auth/refresh", opts.Auth.Refresh) // el handler exige el Bearer anterior (puede estar expirado)
 
        // Endpoints Protegidos
        r.Group(func(r chi.Router) {
@@ -1029,7 +1096,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
 5. **Servidor (`cmd/server.go`):**
    - Carga la configuración con `--config .env`; las variables del entorno tienen prioridad.
    - Abre el pool (10 conexiones abiertas, 5 inactivas, vida máxima de 1 h) y conecta los adaptadores.
-   - Lanza una goroutine que cada hora purga de `revoked_access_tokens` los tokens ya expirados.
+   - Lanza una goroutine que cada hora purga de `revoked_access_tokens` los tokens ya expirados. Desde AUTH-02 también purga los tokens de correo vencidos y los correos ya resueltos del outbox.
    - Ante `SIGINT`/`SIGTERM` hace un shutdown elegante con 10 s de gracia.
 
 ---
@@ -1619,7 +1686,8 @@ Regla para resolver el artista (`upsertArtist`):
   - Valida: `q` no vacío y de ≤ 200 caracteres; `type` ∈ {`track`, `artist`, `album`}, `track` por defecto; `limit` entre 1 y 50, 20 por defecto.
   - Aplica el flujo de §4.1.
 - **`GetTrack(id)`:** acepta un entero positivo (id local) o un ID de Spotify (base62 de 22 caracteres). `audio_features` es `null` si la canción todavía no tiene ninguno.
-- **`GetArtist(id)` / `GetAlbum(id)`:** aceptan un UUID local o un ID de Spotify. El detalle del álbum incluye sus pistas (`tracks`).
+- **`GetArtist(id)` / `GetAlbum(id)`:** aceptan un UUID local o un ID de Spotify. El detalle del álbum incluye sus pistas (`tracks`); desde SEARCH-02, si hay menos que `total_tracks`, las completa con Spotify una sola vez (§4.4).
+- **`ArtistTracks(id, limit)` / `ArtistAlbums(id, limit)` (SEARCH-02, `artist_discography.go`):** `limit` de 1 a 50, 20 por defecto; `ErrNotFound` si el artista no existe. `ArtistAlbums` sincroniza los álbumes con Spotify cada `DiscographyTTL` (7 días). `ArtistTracks` responde las canciones del catálogo por `popularity` y, si hay menos que `limit`, las completa con las pistas de hasta 5 álbumes recientes (`maxAlbumsToFill`). Ambos trabajan dentro de `SEARCH_ENRICH_BUDGET` y, si Spotify falla, responden lo que hay en el catálogo.
 
 Errores de dominio nuevos: `ErrNotFound` (404) y `ErrMusicProviderUnavailable` (502). Los de validación reutilizan `*ValidationError` (400).
 
@@ -1634,6 +1702,8 @@ Las rutas están en el grupo protegido por `AuthMiddleware` (`router.go`), en `h
 | `GET` | `/api/v1/music/search?q=&type=&limit=` | Búsqueda cache-through |
 | `GET` | `/api/v1/music/tracks/{id}` | Detalle, audio features y estado del embedding |
 | `GET` | `/api/v1/music/artists/{id}` | Detalle del artista |
+| `GET` | `/api/v1/music/artists/{id}/tracks?limit=` | Canciones del artista (SEARCH-02) |
+| `GET` | `/api/v1/music/artists/{id}/albums?limit=` | Álbumes y sencillos del artista (SEARCH-02) |
 | `GET` | `/api/v1/music/albums/{id}` | Detalle del álbum con sus pistas |
 
 | Error | HTTP | Mensaje |
@@ -2896,3 +2966,80 @@ Con los usuarios del seed (2026-11-16):
 6. `limit=0` → `400`; sin Bearer → `401`. `GET /users/omar_delangel` sigue funcionando.
 
 Al final se borraron las calificaciones y el seguimiento de prueba y se recalculó.
+
+---
+
+## 12. SEARCH-03: Calificación en los Listados
+
+Cada canción, álbum y artista de los listados trae `ratings: { count, average }`, con la misma forma que el detalle. `average` es `null` sin votos. Decisión y contrato en [`docs/solicitudes.md` (SEARCH-03)](docs/solicitudes.md).
+
+### 12.1 Origen de los Datos
+
+No hay consultas nuevas. Las estadísticas ya existían en el catálogo (`ratings_count` y `avg_rating` en `song_metadata`, `albums` y `artists`, mantenidas por el trigger de calificaciones, §6), así que las consultas de los listados solo leen dos columnas más de la misma fila:
+
+- `db/queries/catalog.sql`: `SearchTracksTrigram`, `SearchArtistsTrigram`, `SearchAlbumsTrigram`, las pistas del álbum y la discografía (SEARCH-02).
+- `db/queries/recommendations.sql`: las canciones de `GET /home`.
+- `postgres/catalog_importer.go`: las filas que devuelve la importación (respaldo de Spotify y completado de álbumes) también traen las estadísticas, por si la canción ya existía y tenía votos.
+
+`MusicService` las convierte con `ratingStats(count, avg)`, que siempre devuelve el objeto.
+
+### 12.2 Dónde Aparece
+
+| Respuesta | `ratings` |
+|---|---|
+| `GET /music/search` (los tres tipos) | En cada elemento |
+| `GET /music/artists/{id}/tracks` y `/albums` | En cada elemento |
+| `GET /music/albums/{id}` | En el álbum y en cada pista |
+| `GET /home` | En cada canción |
+| `GET /music/tracks/{id}`, `/artists/{id}` | Ya lo traían |
+| `target.summary` de las reseñas | **No** (decisión de HOME-02) |
+
+`Track.Ratings`, `Album.Ratings` y `Artist.Ratings` son punteros con `omitempty`: `SummarizeTarget` los deja en `nil` para que el resumen salga sin ellos.
+
+### 12.3 Verificación
+
+- `go test ./...`: `TestSearchTraeCalificaciones`, `TestDiscografiaYPistasTraenCalificaciones`, `TestGetTrackTraeCalificaciones`, `TestHomeTraeCalificaciones` y `TestSummarizeTargetCancionCompletaCaratula` (el resumen sale sin `ratings`).
+- `make test-db`: `TestImportTraeLasCalificacionesExistentes` (`postgres/catalog_importer_test.go`).
+
+---
+
+## 13. SEARCH-04: Búsqueda de Usuarios
+
+`GET /api/v1/users/search?q=&limit=` busca usuarios por `username` o `display_name`, sin distinguir mayúsculas ni tildes. Decisiones de producto y contrato en [`docs/solicitudes.md` (SEARCH-04)](docs/solicitudes.md); formato en el README (endpoint 29).
+
+### 13.1 Esquema: `users_search`
+
+`db/migrations/20261117000015_users_search.sql` crea un índice GIN de trigramas sobre la misma expresión que usa la consulta:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_users_search_trgm ON users
+    USING gin (lower(f_unaccent(username || ' ' || coalesce(display_name, ''))) gin_trgm_ops);
+```
+
+Usa `f_unaccent`, de la migración `20261117000012` (SEARCH-01). Sirve para los prefijos (`LIKE 'q%'`, desde 3 caracteres) y para la coincidencia aproximada (`<<%`). Si cambia la expresión, hay que cambiarla también en `SearchUsers`.
+
+### 13.2 Consulta `SearchUsers` (`db/queries/social.sql`)
+
+- **Normalización:** `q` pasa por `lower(f_unaccent(...))`. Para los `LIKE`, `\`, `%` y `_` se escapan, así que se tratan como texto literal (sin el escape, "%" devolvía a todos los usuarios).
+- **Coincide** si el texto `username + ' ' + display_name` empieza por `q`, si alguna palabra empieza por `q` (`LIKE '% q%'`) o si `q <<% texto` (`strict_word_similarity` ≥ 0.5, tolera erratas).
+- **Excluye** a quien busca (`viewer_id`).
+- **Orden:** username exacto → comienzo del username → comienzo de una palabra → `strict_word_similarity` → número de seguidores → `username`.
+- **`followed_by_me`:** `EXISTS` sobre `follows` con `viewer_id`.
+
+### 13.3 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema | `db/migrations/20261117000015_users_search.sql` |
+| Query | `SearchUsers` en `db/queries/social.sql` |
+| Dominio | `UserSearchResult` y `UserSearchEntry` en `internal/core/domain/social.go` |
+| Servicio | `SocialService.SearchUsers` en `social_service.go`: `q` recortada, obligatoria y de ≤ 100 caracteres; `limit` de 1 a 50, 20 por defecto |
+| Adaptador primario | `SocialHandler.SearchUsers` en `handlers_social.go`; ruta `GET /users/search` en el grupo protegido de `router.go`, declarada antes de `/users/{id}` |
+
+Como chi prefiere la ruta fija, un usuario llamado `search` (o `suggestions`) solo es accesible por UUID en `/users/{id}`.
+
+### 13.4 Verificación
+
+- `go test ./...`: `TestSearchUsersMapeaYPasaElViewer`, `TestSearchUsersSinResultadosDevuelveListaVacia` y `TestSearchUsersValidaciones` (`social_service_test.go`).
+- `make test-db`: `TestSearchUsersContraPostgres` (`postgres/users_search_test.go`): orden, exclusión de quien busca, `followed_by_me`, tildes y mayúsculas, erratas y escape de `%`, `_` y `\`.
+- `EXPLAIN`: la consulta usa `idx_users_search_trgm`.

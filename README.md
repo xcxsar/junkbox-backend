@@ -113,14 +113,18 @@ cp .env.template .env
 - `HTTP_ADDR`: dirección de escucha del servidor (por defecto `:8080`; también se puede pasar `--addr`).
 - `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` (opcionales; se definen las dos o ninguna): credenciales de la app en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), usadas con el flujo OAuth2 Client Credentials. Sin ellas, la búsqueda solo consulta el catálogo local.
 - `FREQBLOG_API_KEY` (opcional): clave de [FreqBlog](https://freqblog.com), de donde salen los audio features de las canciones importadas desde Spotify. Spotify cerró `/v1/audio-features` para apps nuevas en noviembre de 2024. Sin la clave, esas canciones quedan sin embedding (`pending_embedding: true`). El plan gratuito incluye 1.000 canciones resueltas al mes.
-- `SEARCH_FALLBACK_THRESHOLD` (opcional, por defecto `0.8`): puntaje mínimo (`strict_word_similarity`, de 0 a 1) del mejor resultado local para no consultar Spotify.
+- `SEARCH_FALLBACK_THRESHOLD` (opcional, por defecto `0.8`): puntaje mínimo (`strict_word_similarity`, mayor que 0 y hasta 1) del mejor resultado local para no consultar Spotify.
 - `SEARCH_ENRICH_BUDGET` (opcional, por defecto `2s`): cuánto espera la búsqueda a Spotify para completar las imágenes de artista y las portadas que faltan. Lo que no termina a tiempo lo completa un worker en segundo plano.
 - `CORS_ALLOWED_ORIGINS` (opcional, por defecto `http://localhost:5173`): orígenes del frontend, separados por coma, que pueden llamar a la API desde el navegador. Cada uno debe ser `http(s)://host[:puerto]` exacto, sin `/` final ni comodines; cualquier otro origen se rechaza.
+- `TERMS_VERSION` (opcional, por defecto `2026-11-12`, hasta 50 caracteres): versión vigente de los Términos de Servicio y la Política de Privacidad. Se guarda en `user_consents` en cada registro; hay que actualizarla al publicar documentos nuevos.
+- `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA con la que el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día cuando el cliente no envía `tz`.
+- `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan las sugerencias de usuarios (`GET /api/v1/users/suggestions`).
 - `FRONTEND_URL` (opcional, por defecto el primer origen de `CORS_ALLOWED_ORIGINS`): origen del frontend al que apuntan los enlaces de los correos (`/restablecer-contrasena#token=…` y `/verificar-correo#token=…`).
 - `PASSWORD_RESET_TTL` / `EMAIL_VERIFICATION_TTL` (opcionales, por defecto `30m` y `24h`): vigencia de los enlaces de recuperación y de verificación.
 - `MAIL_DRIVER` (opcional, por defecto `log`): `log` escribe los correos en la consola sin enviarlos; `smtp` los envía con la configuración `SMTP_*`.
 - `MAIL_FROM` (obligatorio con `smtp`): remitente, p. ej. `JunkBox <no-reply@tu-dominio>`.
 - `SMTP_HOST`, `SMTP_PORT` (por defecto `587`), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_TLS` (`starttls` por defecto, `tls` o `none`): servidor SMTP. La plantilla trae activos los valores de Mailpit y comentados los de Resend.
+- `MAILPIT_SMTP_PORT` / `MAILPIT_UI_PORT` (opcionales, por defecto `1025` y `8025`): puertos del host donde `make db-up` publica el SMTP y la bandeja web de Mailpit (solo en `127.0.0.1`).
 
 > `.env` contiene secretos locales y está ignorado en Git mediante `.gitignore`.
 
@@ -330,7 +334,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 
 | Método | Ruta | Auth | Descripción |
 |---|---|---|---|
-| `GET` | `/healthz` (sin prefijo) | — | Comprobación de estado y conectividad del servicio |
+| `GET` | `/healthz` (sin prefijo) | — | Comprobación de que el proceso responde (no consulta la base de datos) |
 | `POST` | `/api/v1/auth/register` | — | Registro público de nuevos usuarios |
 | `POST` | `/api/v1/auth/login` | — | Inicio de sesión con correo o nombre de usuario |
 | `POST` | `/api/v1/auth/refresh` | Bearer | Rotación e intercambio seguro de refresh token |
@@ -342,7 +346,9 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `POST` | `/api/v1/auth/email/verify/resend` | Bearer | Reenvío del enlace de verificación |
 | `GET` | `/api/v1/music/search` | Bearer | Búsqueda difusa en catálogo local con fallback a Spotify |
 | `GET` | `/api/v1/music/tracks/{id}` | Bearer | Detalle de canción, métricas acústicas y estado de embedding |
-| `GET` | `/api/v1/music/artists/{id}` | Bearer | Detalle de artista y catálogo relacionado |
+| `GET` | `/api/v1/music/artists/{id}` | Bearer | Detalle de artista |
+| `GET` | `/api/v1/music/artists/{id}/tracks` | Bearer | Canciones del artista, completadas con Spotify si faltan |
+| `GET` | `/api/v1/music/artists/{id}/albums` | Bearer | Álbumes y sencillos del artista |
 | `GET` | `/api/v1/music/albums/{id}` | Bearer | Detalle de álbum y pistas asociadas |
 | `POST` | `/api/v1/ratings` | Bearer | Asigna o reemplaza el voto del usuario (0.5 a 5.0 en pasos de 0.5) |
 | `GET` | `/api/v1/ratings/my` | Bearer | Voto del usuario autenticado sobre una canción, álbum o artista |
@@ -355,6 +361,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/home` | Bearer | Feed de Inicio: recomendaciones a partir de la última canción calificada o reseñada |
 | `GET` | `/api/v1/feed` | Bearer | Feed de reseñas "Para ti" (por día y popularidad) o "Siguiendo", con cursor |
 | `GET` | `/api/v1/users/suggestions` | Bearer | Usuarios sugeridos por gustos parecidos ("Conecta por lo que suena") |
+| `GET` | `/api/v1/users/search` | Bearer | Búsqueda de usuarios por username o nombre visible |
 | `GET` | `/api/v1/users/{id}` | Bearer | Perfil público (UUID o username) con contadores de seguidores |
 | `POST` | `/api/v1/users/{id}/follow` | Bearer | Seguir a un usuario |
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
@@ -373,7 +380,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 ### Detalle de Endpoints y Ejemplos de Uso
 
 #### 1. Healthcheck (`GET /healthz`)
-Verifica que el servidor esté activo y respondiendo.
+Verifica que el servidor esté activo y respondiendo. No consulta la base de datos: un `200` no garantiza que PostgreSQL esté disponible.
 
 ```bash
 curl -i -X GET http://localhost:8080/healthz
@@ -390,11 +397,12 @@ ok
 Crea una nueva cuenta de usuario en la plataforma. Emite un par inicial de tokens y el perfil.
 
 **Cuerpo de la petición (JSON):**
-- `username` (string, obligatorio): Nombre de usuario único (handle).
-- `email` (string, obligatorio): Correo electrónico válido y único.
+- `username` (string, obligatorio): Nombre de usuario único (handle). Se guarda en minúsculas y debe tener de 3 a 50 caracteres entre letras, números, `_` y `.` (`^[a-z0-9_.]{3,50}$`).
+- `email` (string, obligatorio): Correo electrónico válido y único, de hasta 255 caracteres. Se guarda en minúsculas y el dominio debe tener un punto y un TLD válido.
 - `password` (string, obligatorio): Contraseña de mínimo 8 caracteres que incluya letras, números y caracteres especiales (máximo 72 bytes).
-- `display_name` (string, opcional): Nombre visible.
-- `avatar_url` (string, opcional): Enlace a imagen de perfil.
+- `terms_accepted` (boolean, obligatorio): debe ser `true`. Si falta o es `false`, responde `400`. Al registrarse se guarda la aceptación de los Términos y la Política de Privacidad con la versión `TERMS_VERSION`.
+- `display_name` (string, opcional): Nombre visible, hasta 100 caracteres.
+- `avatar_url` (string, opcional): Enlace `http(s)` a imagen de perfil.
 
 ```bash
 curl -i -X POST http://localhost:8080/api/v1/auth/register \
@@ -403,6 +411,7 @@ curl -i -X POST http://localhost:8080/api/v1/auth/register \
     "username": "melomano_pro",
     "email": "melomano@junkbox.local",
     "password": "Password123!",
+    "terms_accepted": true,
     "display_name": "Crítico Musical",
     "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=melomano"
   }'
@@ -456,7 +465,6 @@ curl -i -X POST http://localhost:8080/api/v1/auth/login \
     "email": "cesar@junkbox.local",
     "display_name": "César David Beltrán Loredo",
     "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
-  "email_verified": true,
     "email_verified": true,
     "created_at": "2026-10-27T00:00:00Z"
   }
@@ -507,6 +515,7 @@ curl -i -X GET http://localhost:8080/api/v1/auth/me \
   "email": "cesar@junkbox.local",
   "display_name": "César David Beltrán Loredo",
   "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
+  "email_verified": true,
   "created_at": "2026-10-27T00:00:00Z"
 }
 ```
@@ -621,7 +630,7 @@ Consulta a Spotify si no hay resultados locales o si el mejor puntaje es menor q
 
 La búsqueda ignora tildes en los tres tipos ("Zoe" encuentra a Zoé, "Beyonce" a Beyoncé). En `type=track` los empates de puntaje se ordenan así: primero las coincidencias exactas (el título, el artista o "título artista" es la consulta, sin distinguir mayúsculas ni tildes), después por `popularity` y al final por parecido total. Si la mejor canción local no es exacta (por ejemplo, "Hoke" solo aparece dentro de títulos como "Deewane Hoke Hum"), también se consulta Spotify: se responden primero sus canciones y después las locales que no repite, con `source: "spotify_fallback"`. Ver SEARCH-01 en [`docs/solicitudes.md`](docs/solicitudes.md).
 
-Si Spotify falla o no está configurado, responde los resultados locales que haya.
+Si Spotify falla o no está configurado, responde los resultados locales que haya. Hay dos casos sin resultados locales: si Spotify no está configurado, responde `200` con `results: []`; si está configurado y falla, responde `502` (`servicio de música no disponible`).
 
 Cada resultado (canción, artista o álbum) trae `ratings: { count, average }` con las calificaciones de JunkBox. `average` es `null` si nadie lo ha calificado. Lo mismo aplica a los listados de la discografía (13.1 y 13.2), a las pistas del álbum (14) y a las canciones de Inicio (23). Los resúmenes de las reseñas (`target.summary`) no lo traen.
 
@@ -634,7 +643,7 @@ Spotify eliminó los endpoints por lotes para las apps en Development Mode, así
 Las consultas de título y/o artista responden en 15–250 ms. Una sola palabra muy común ("love", "the") puede tardar 1–3 s; la limitación y sus alternativas están en [`implementacion.md` §4.1](implementacion.md#41-arquitectura-del-flujo-de-búsqueda-y-fallback-cache-through).
 
 **Parámetros de consulta (Query params):**
-- `q` (string, obligatorio): Texto a buscar (ej. título de canción, nombre de artista o álbum).
+- `q` (string, obligatorio, hasta 200 caracteres): Texto a buscar (ej. título de canción, nombre de artista o álbum).
 - `type` (string, opcional, por defecto `track`): Tipo de entidad: `track`, `artist` o `album`.
 - `limit` (int, opcional, por defecto `20`, máx. `50`).
 
@@ -837,6 +846,8 @@ curl -i -X GET "http://localhost:8080/api/v1/music/albums/2lIZef49vdWi0LMePaA4Sp
       "track_name": "Espresso",
       "artist_name": "Sabrina Carpenter",
       "album_title": "Short n' Sweet",
+      "album_image_url": "https://i.scdn.co/image/ab67616d0000b273...",
+      "artist_image_url": "https://i.scdn.co/image/ab6761610000e5eb...",
       "year": 2024,
       "genre": null,
       "popularity": null,
@@ -980,7 +991,7 @@ curl -i -X POST http://localhost:8080/api/v1/reviews \
 }
 ```
 
-`likes_count` y `comments_count` cuentan los Me gusta y los comentarios visibles (endpoints 25 y 26). `liked_by_me` y `following_author` son del usuario que hace la petición. `saved_by_me` está reservado para los guardados y por ahora siempre vale `false`. Los endpoints 18, 19, 20, 21 y 24 devuelven este mismo objeto.
+`likes_count` y `comments_count` cuentan los Me gusta y los comentarios visibles (endpoints 26 y 27). `liked_by_me` y `following_author` son del usuario que hace la petición. `saved_by_me` está reservado para los guardados y por ahora siempre vale `false`. Los endpoints 18, 19, 20, 21 y 24 devuelven este mismo objeto.
 
 ---
 
@@ -1032,6 +1043,10 @@ curl -i -X GET "http://localhost:8080/api/v1/reviews?target_type=song&target_id=
       "content": "Una interpretación magnífica y un ritmo impecable.",
       "rating_score": 4.5,
       "likes_count": 0,
+      "comments_count": 0,
+      "liked_by_me": false,
+      "saved_by_me": false,
+      "following_author": false,
       "author": {
         "id": "b1000000-0000-0000-0000-000000000001",
         "username": "cesar_beltran",
@@ -1175,7 +1190,7 @@ curl -s "http://localhost:8080/api/v1/feed?tab=popular&tz=America/Mazatlan&limit
 }
 ```
 
-`next_cursor` es `null` en la última página. Errores `400`: `tab` distinto de `popular`/`following`, `tz` inválida, `limit` fuera de rango, cursor mal formado o de otra pestaña o zona.
+`next_cursor` es `null` en la última página. Con `tab=following` la respuesta no incluye `timezone`. Errores `400`: `tab` distinto de `popular`/`following`, `tz` inválida, `limit` fuera de rango, cursor mal formado o de otra pestaña o zona.
 
 ---
 
@@ -1250,8 +1265,10 @@ Hilos de un nivel: un comentario raíz y sus respuestas. Responder a una respues
 
 - `POST /reviews/{id}/comments` → `201`. Cuerpo: `content` (1–1000 caracteres, se recortan los espacios) y `parent_id` opcional (UUID del comentario al que respondes).
 - `GET /reviews/{id}/comments`: comentarios raíz, del más antiguo al más nuevo, con `replies_count`.
-- `GET /comments/{id}/replies`: respuestas de un raíz, del más antiguo al más nuevo.
-- `PUT /comments/{id}` (cuerpo `content`) y `DELETE /comments/{id}`: solo el autor (`403` si no). Borrar un raíz que tiene respuestas lo deja como **comentario eliminado** (`deleted: true`, `content: null`) para conservar la conversación; si no tiene respuestas, se borra.
+- `GET /comments/{id}/replies`: respuestas de un raíz, del más antiguo al más nuevo. Si `{id}` es una respuesta, responde `400`.
+- `PUT /comments/{id}` (cuerpo `content`) devuelve el comentario editado y `DELETE /comments/{id}` devuelve `{ "message": "comentario eliminado" }`. Solo el autor puede hacerlo (`403` si no). Borrar un raíz que tiene respuestas lo deja como **comentario eliminado** (`deleted: true`, `content: null`) para conservar la conversación; si no tiene respuestas, se borra.
+
+Al comentar, responde `400` si `parent_id` no es un UUID, si es de otra reseña o si es un raíz eliminado, y `404` si la reseña o el comentario padre no existen.
 
 Los listados paginan con `cursor` y `limit` (1–50, default 20).
 

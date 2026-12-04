@@ -835,7 +835,7 @@ Decisiones de producto tomadas el 2026-11-17:
 | Correo sin verificar | Se incluyen todos los usuarios, como en perfiles, sugerencias y feeds |
 
 Implementación:
-- Migración `20261117000015_users_search.sql`: índice GIN de trigramas sobre `lower(f_unaccent(username || ' ' || display_name))`, que sirve para los prefijos y para la coincidencia aproximada.
+- Migración `20261117000015_users_search.sql`: índice GIN de trigramas sobre `lower(f_unaccent(username || ' ' || coalesce(display_name, '')))`, que sirve para los prefijos y para la coincidencia aproximada.
 - Consulta `SearchUsers` (`db/queries/social.sql`): `%`, `_` y `\` en `q` se tratan como texto literal.
 
 #### Contrato de la API
