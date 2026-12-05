@@ -30,7 +30,10 @@ type RouterOptions struct {
 	// Profile expone la edición del perfil propio y el cambio de correo
 	// (USER-01). Si es nil, esas rutas no se montan.
 	Profile *ProfileHandler
-	JWT     chimw.JWTValidator
+	// Preferences expone las preferencias del usuario (PREF-01). Si es nil,
+	// esas rutas no se montan.
+	Preferences *PreferencesHandler
+	JWT         chimw.JWTValidator
 	// Revocation comprueba la denylist y el corte global en cada petición
 	// autenticada. Si es nil, se omite la comprobación (tests).
 	Revocation chimw.TokenRevocation
@@ -110,6 +113,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 				// choca con ninguno).
 				r.Patch("/users/me", opts.Profile.Update)
 				r.Post("/users/me/email", opts.Profile.RequestEmailChange)
+			}
+			if opts.Preferences != nil {
+				r.Get("/users/me/preferences", opts.Preferences.Get)
+				r.Patch("/users/me/preferences", opts.Preferences.Update)
 			}
 			if opts.Social != nil {
 				r.Get("/feed", opts.Social.Feed)

@@ -28,6 +28,13 @@ type ProfileStore interface {
 	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
 }
 
+// PreferencesStore son las queries de las preferencias del usuario
+// (PREF-01). GetUserPreferences devuelve sql.ErrNoRows si nunca las guardó.
+type PreferencesStore interface {
+	GetUserPreferences(ctx context.Context, userID uuid.UUID) (sqlc.UserPreference, error)
+	UpsertUserPreferences(ctx context.Context, arg sqlc.UpsertUserPreferencesParams) (sqlc.UserPreference, error)
+}
+
 // PasswordAttemptStore registra las contraseñas actuales incorrectas al
 // cambiar la contraseña con sesión iniciada (USER-02).
 type PasswordAttemptStore interface {

@@ -297,6 +297,12 @@ type UserEmailToken struct {
 	NewEmail  sql.NullString    `json:"new_email"`
 }
 
+type UserPreference struct {
+	UserID                  uuid.UUID `json:"user_id"`
+	RecommendationFrequency string    `json:"recommendation_frequency"`
+	UpdatedAt               time.Time `json:"updated_at"`
+}
+
 type UserSuggestion struct {
 	UserID          uuid.UUID       `json:"user_id"`
 	SuggestedID     uuid.UUID       `json:"suggested_id"`

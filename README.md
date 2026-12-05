@@ -367,6 +367,8 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `PATCH` | `/api/v1/users/me` | Bearer | Edita el nombre visible, el username o la foto del usuario autenticado |
 | `POST` | `/api/v1/users/me/email` | Bearer + contraseña | Pide cambiar el correo: envía un enlace de confirmación al correo nuevo |
 | `POST` | `/api/v1/users/me/email/confirm` | Token del correo | Confirma el cambio de correo y cierra todas las sesiones |
+| `GET` | `/api/v1/users/me/preferences` | Bearer | Preferencias del usuario autenticado (frecuencia de recomendaciones) |
+| `PATCH` | `/api/v1/users/me/preferences` | Bearer | Cambia las preferencias enviadas |
 | `GET` | `/api/v1/users/{id}` | Bearer | Perfil público (UUID o username) con contadores de seguidores |
 | `POST` | `/api/v1/users/{id}/follow` | Bearer | Seguir a un usuario |
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
@@ -1522,6 +1524,43 @@ La respuesta tarda entre 0,5 y 1,5 s. Hay tres comparaciones o cálculos con bcr
   - `{ "error": "la contraseña actual es incorrecta" }`: cuenta como intento fallido. **No significa que la sesión expiró**: el interceptor del cliente no debe refrescar el token ni cerrar la sesión ante este mensaje.
   - `{ "error": "no autorizado" }`: sin token o con un token inválido, como en cualquier ruta protegida.
 - `429 Too Many Requests`: 5 contraseñas actuales incorrectas en la última hora. Mientras dure, ni la correcta pasa. Incluye `Retry-After` (segundos hasta que el intento más antiguo salga de la hora). Cambiar la contraseña con éxito reinicia el contador.
+
+---
+
+#### 34. Consultar Preferencias (`GET /api/v1/users/me/preferences`)
+Devuelve las preferencias del usuario autenticado. Si nunca las guardó, devuelve los valores por defecto.
+
+> **Todavía no tienen efecto.** La frecuencia se guarda y se devuelve, pero ni `GET /home` ni ninguna otra parte del backend la consulta (PREF-01). El frontend debería indicarlo en Configuración (p. ej. "Próximamente").
+
+```bash
+curl -s http://localhost:8080/api/v1/users/me/preferences \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{ "recommendation_frequency": "weekly" }
+```
+
+- `recommendation_frequency`: `"weekly"` (por defecto), `"every_3_days"`, `"daily"` o `"never"`.
+
+---
+
+#### 35. Cambiar Preferencias (`PATCH /api/v1/users/me/preferences`)
+Solo cambia los campos enviados y devuelve todas las preferencias, con la misma forma que el endpoint 34. Un cuerpo `{}` las devuelve sin cambios.
+
+```bash
+curl -s -X PATCH http://localhost:8080/api/v1/users/me/preferences \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "recommendation_frequency": "every_3_days" }'
+```
+
+**Respuesta (`200 OK`):** `{ "recommendation_frequency": "every_3_days" }`
+
+**Errores:**
+- `400 Bad Request`: un valor fuera de la lista, `null`, algo que no es texto o un campo desconocido. Para volver al valor por defecto se envía `"weekly"`.
+- `401 Unauthorized`: sin token.
 
 ---
 

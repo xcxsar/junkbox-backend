@@ -152,6 +152,7 @@ func runServer(cmd *cobra.Command) {
 		Home:           httpapi.NewHomeHandler(recommendationSvc),
 		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
 		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
+		Preferences:    httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
 		JWT:            jwtManager,
 		Revocation:     revocationChecker,
 		AllowedOrigins: cfg.CORSAllowedOrigins,

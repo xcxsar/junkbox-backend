@@ -97,6 +97,7 @@ Este documento establece la especificación técnica, diseño de arquitectura y 
   - [15.5 Decisiones](#155-decisiones)
   - [15.6 Verificación](#156-verificación)
 - [16. USER-03: Avatar por Defecto](#16-user-03-avatar-por-defecto)
+- [17. PREF-01: Preferencias del Usuario](#17-pref-01-preferencias-del-usuario)
 
 ---
 
@@ -896,7 +897,7 @@ junkbox-backend/
 ├── db/
 │   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
 │   ├── migrations/
-│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02)
+│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02); user_preferences (PREF-01)
 │   ├── scripts/                 # ingest_songs.sql, truncate_all.sql, backfill_artists.sql (F3)
 │   └── seed/
 ├── internal/
@@ -905,7 +906,7 @@ junkbox-backend/
 │   │   │   └── http/
 │   │   │       ├── dto/
 │   │   │       │   ├── auth_dto.go               # incluye los cuerpos de AUTH-02
-│   │   │       │   ├── profile_dto.go            # USER-01: PATCH /users/me y cambio de correo
+│   │   │       │   ├── profile_dto.go            # USER-01: PATCH /users/me y cambio de correo; PREF-01: preferencias
 │   │   │       │   └── review_dto.go             # F4 y comentarios (HOME-04)
 │   │   │       ├── middleware/
 │   │   │       │   ├── auth_middleware.go        # AuthMiddleware + RevocationChecker
@@ -917,6 +918,7 @@ junkbox-backend/
 │   │   │       ├── handlers_comments.go          # HOME-04: comentarios (métodos de SocialHandler)
 │   │   │       ├── handlers_home.go              # HOME-01: /home
 │   │   │       ├── handlers_home_test.go
+│   │   │       ├── handlers_preferences.go       # PREF-01: GET/PATCH /users/me/preferences (+ _test)
 │   │   │       ├── handlers_profile.go           # USER-01: PATCH /users/me y cambio de correo (+ _test)
 │   │   │       ├── handlers_music.go             # F3: /music/search, tracks, artists, albums; SEARCH-02: discografía
 │   │   │       ├── handlers_ratings.go           # F4: /ratings
@@ -942,6 +944,7 @@ junkbox-backend/
 │   │       │   ├── suggestion_store.go           # HOME-05: recálculo por lotes
 │   │       │   ├── tx.go                         # runInTx e isUniqueViolation
 │   │       │   ├── password_change_test.go       # USER-02: integración (TEST_DATABASE_URL)
+│   │       │   ├── user_preferences_test.go      # PREF-01: integración (TEST_DATABASE_URL)
 │   │       │   ├── user_profile_test.go          # USER-01: integración (TEST_DATABASE_URL)
 │   │       │   └── users_search_test.go          # SEARCH-04: integración (TEST_DATABASE_URL)
 │   │       ├── security/
@@ -957,13 +960,14 @@ junkbox-backend/
 │   ├── core/
 │   │   ├── domain/
 │   │   │   ├── email.go             # AUTH-02 (+ PurposeEmailChange, USER-01)
+│   │   │   ├── preferences.go       # PREF-01: UserPreferences, frecuencias y defaults
 │   │   │   ├── music.go             # F3: Track, Artist, Album, SearchResult, Imported*, EmbeddingJob, EnrichmentJob
 │   │   │   ├── recommendation.go    # HOME-01: HomeFeed, HomeSection, RecommendationSeed, HomeItem
 │   │   │   ├── review.go            # F4: Target, Rating, Review, ReviewPage, RatingStats, ErrForbidden, ErrReviewAlreadyExists
 │   │   │   ├── social.go            # HOME-04, HOME-05 y SEARCH-04: FeedPage, PublicProfile, FollowPage, Comment, SuggestionPage, UserSearchResult
 │   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio (+ ErrUsernameTaken, ErrEmailTaken, RateLimitError, USER-01; ErrWrongPassword, USER-02)
 │   │   ├── ports/
-│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager; ProfileStore (USER-01); PasswordAttemptStore, PasswordChangeTx (USER-02)
+│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager; ProfileStore (USER-01); PasswordAttemptStore, PasswordChangeTx (USER-02); PreferencesStore (PREF-01)
 │   │   │   ├── mail_ports.go            # AUTH-02: Mailer y stores de tokens de correo y outbox
 │   │   │   ├── music_ports.go           # F3: CatalogStore, CatalogImporter, MusicProvider, AudioFeaturesProvider, EmbeddingStore, EmbeddingQueue
 │   │   │   ├── recommendation_ports.go  # HOME-01: RecommendationStore
@@ -986,6 +990,7 @@ junkbox-backend/
 │   │       ├── rating_service.go              # F4
 │   │       ├── recommendation_service.go      # HOME-01 (+ _test)
 │   │       ├── review_service.go              # F4 (+ _test)
+│   │       ├── preferences_service.go         # PREF-01 (+ _test)
 │   │       ├── profile_service.go             # USER-01: edición del perfil (+ _test)
 │   │       ├── social_service.go              # HOME-04 y SEARCH-04 (+ _test)
 │   │       ├── suggestion_service.go          # HOME-05: servicio y worker (+ _test)
@@ -3274,3 +3279,46 @@ Toda cuenta tiene avatar: si no elige uno, recibe el robot "bottts" de DiceBear 
   - registro sin avatar → robot con `seed=u03_prueba`;
   - foto propia → se respeta;
   - `null` junto con el username `u03_nuevo` → robot con `seed=u03_nuevo`.
+
+---
+
+## 17. PREF-01: Preferencias del Usuario
+
+`GET` y `PATCH /api/v1/users/me/preferences` guardan la "Frecuencia de recomendaciones" de Configuración: `weekly` (por defecto), `every_3_days`, `daily` o `never`. Contrato en el README (endpoints 34 y 35) y decisiones en [`docs/solicitudes.md` (PREF-01)](docs/solicitudes.md).
+
+**Todavía no tiene efecto:** se guarda y se devuelve, pero nada la consulta. `GET /home` sigue calculando las recomendaciones en cada petición (§9). Cuando una función la use (refresco periódico de Inicio o un correo de recomendaciones), solo cambiará quien la lea, no el contrato.
+
+- **Esquema (`20261205000019_user_preferences.sql`):** `user_preferences (user_id PK → users ON DELETE CASCADE, recommendation_frequency TEXT NOT NULL DEFAULT 'weekly' CHECK (…), updated_at)`, con el trigger `set_updated_at`. Es una fila por usuario y una columna tipada por preferencia; las futuras se añaden como columnas. Se eligió `TEXT` + `CHECK` en lugar de un `ENUM`, porque cambiar la lista es un `ALTER` del `CHECK` y se puede revertir.
+- **Sin fila = valores por defecto.** No hay relleno ni se crea la fila al leer: `PreferencesService.Get` traduce `sql.ErrNoRows` a `domain.DefaultUserPreferences`. El valor por defecto está en tres sitios que deben coincidir: el `DEFAULT` de la columna, `domain.DefaultUserPreferences` y el `COALESCE` del `INSERT` en `UpsertUserPreferences`. Lo mismo pasa con la lista de valores: el `CHECK` y `domain.RecommendationFrequencies`.
+- **PATCH parcial:** `UpsertUserPreferences` (`INSERT … ON CONFLICT (user_id) DO UPDATE`) aplica `COALESCE(narg, valor actual)`. Una preferencia que no se envía no se pisa, y un cliente que no conozca una preferencia futura no la resetea. Esa es la razón de usar `PATCH` y no el `PUT` pedido. Un `PATCH {}` no escribe y devuelve lo guardado.
+- **Validación:** el handler usa `json.RawMessage` y `requiredString` (de USER-01), así que `null` o un valor que no sea texto responde 400. El servicio comprueba la lista con `slices.Contains`, y un campo desconocido responde 400 por `decodeBody`. Si el usuario se borró con un token vigente, la clave foránea falla y se traduce a `ErrInvalidCredentials` (401).
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261205000019_user_preferences.sql`, `db/queries/user_preferences.sql` |
+| Dominio | `domain/preferences.go` |
+| Puerto | `PreferencesStore` en `ports/auth_ports.go` |
+| Servicio | `services/preferences_service.go` |
+| Adaptadores | `http/handlers_preferences.go` (`PreferencesHandler`), `dto/profile_dto.go` (`UpdatePreferencesRequest`); rutas en el grupo protegido de `router.go` (`RouterOptions.Preferences`), antes de `/users/{id}` |
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Efecto | Solo guardarla | Refresco periódico de `/home` (cambia HOME-01); correo de recomendaciones (otra función) |
+| Dónde | Tabla `user_preferences` | Columna en `users`; JSONB genérico |
+| Tipo | `TEXT` + `CHECK` | `ENUM` (no se puede quitar un valor) |
+| Escritura | `PATCH` parcial | `PUT` de reemplazo (lo pedido); `PUT` parcial |
+| Respuesta | Solo las preferencias | + `updated_at` |
+| `null` | 400 | Volver al valor por defecto |
+| Aviso de "sin efecto" | En la documentación | Campo `applied` en la respuesta |
+
+**Verificación:**
+- `go test ./...`:
+  - `preferences_service_test.go`: valores por defecto sin fila y sin escribir, los cuatro valores, PATCH vacío sin escritura y valores inválidos.
+  - `TestPreferencesHTTP`: Bearer obligatorio, forma del JSON y los 400.
+- `make test-db`: `TestUserPreferencesContraPostgres`, que cubre la fila ausente, el upsert parcial, el `CHECK` y el borrado en cascada.
+- Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local, con un usuario temporal que después se borró:
+  - `GET` → `weekly`;
+  - `PATCH daily` y después `GET` → `daily`;
+  - `monthly` → 400;
+  - el preflight `PATCH` desde `http://localhost:5173` está permitido.

@@ -110,6 +110,7 @@ type Querier interface {
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
+	GetUserPreferences(ctx context.Context, userID uuid.UUID) (UserPreference, error)
 	// GetUserRating busca el voto del usuario sobre un objetivo. Solo uno de
 	// song_id / album_id / artist_id llega con valor; las comparaciones con NULL
 	// se descartan y queda la del índice único correspondiente.
@@ -295,6 +296,10 @@ type Querier interface {
 	// inserted distingue alta (201) de actualización (200): xmax = 0 solo en la
 	// versión de fila recién insertada.
 	UpsertSongRating(ctx context.Context, arg UpsertSongRatingParams) (UpsertSongRatingRow, error)
+	// UpsertUserPreferences (PATCH parcial): crea la fila con los defaults de la
+	// tabla si no existe y aplica solo las preferencias enviadas (NULL = no
+	// cambiar).
+	UpsertUserPreferences(ctx context.Context, arg UpsertUserPreferencesParams) (UserPreference, error)
 }
 
 var _ Querier = (*Queries)(nil)

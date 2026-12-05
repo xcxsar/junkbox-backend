@@ -22,3 +22,10 @@ type ChangeEmailRequest struct {
 type ConfirmEmailChangeRequest struct {
 	Token string `json:"token"`
 }
+
+// UpdatePreferencesRequest es el cuerpo de PATCH /api/v1/users/me/preferences
+// (PREF-01). json.RawMessage distingue un campo ausente (no cambia) de uno
+// enviado como null (400).
+type UpdatePreferencesRequest struct {
+	RecommendationFrequency json.RawMessage `json:"recommendation_frequency"`
+}

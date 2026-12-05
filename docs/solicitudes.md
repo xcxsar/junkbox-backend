@@ -1080,3 +1080,70 @@ Mientras tanto, el registro del frontend enviaba esa URL, y `Avatar` la usaba co
   - registro sin avatar → `seed=u03_prueba`;
   - foto propia → se respeta;
   - `null` junto con el username `u03_nuevo` → `seed=u03_nuevo`.
+
+---
+
+### PREF-01 · Frecuencia de recomendaciones
+
+- **Estado:** Resuelta (solo se guarda; todavía sin efecto) · **Fecha:** 2026-12-04
+- **Responsable:** Backend y Producto
+
+#### Qué se pidió
+
+Configuración tiene "Frecuencia de recomendaciones" (Semanal por defecto, Cada 3 días, Diario y Nunca), pero no había dónde guardarla. Se pidió `GET`/`PUT /api/v1/users/me/preferences` → `{ recommendation_frequency: "weekly" | "every_3_days" | "daily" | "never" }`.
+
+Mientras tanto, la sección se mostraba deshabilitada con "Semanal" marcado.
+
+#### Decisión
+
+Hoy nada en el backend tiene una frecuencia: `GET /home` calcula las recomendaciones en cada petición (HOME-01) y no hay correos de recomendaciones. Decisiones de producto tomadas el 2026-12-04:
+
+| Tema | Decisión |
+| --- | --- |
+| Efecto | **Solo se guarda.** Se decidirá qué controla (refresco periódico de Inicio, correo de recomendaciones…) cuando exista esa función; el contrato no cambiará |
+| Dónde | Tabla `user_preferences`, una fila por usuario; sin fila valen los valores por defecto |
+| Escritura | **`PATCH`** parcial, en lugar del `PUT` pedido: cuando haya más preferencias, un cliente que no conozca una nueva no la reseteará |
+| `null` | `400`; para volver a "Semanal" se envía `"weekly"` |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 34 y 35).
+
+`GET /api/v1/users/me/preferences` (Bearer):
+
+```json
+{ "recommendation_frequency": "weekly" }
+```
+
+`PATCH /api/v1/users/me/preferences` (Bearer), solo con lo que cambia:
+
+```json
+{ "recommendation_frequency": "every_3_days" }
+```
+
+| Caso | Respuesta |
+| --- | --- |
+| OK (`GET` o `PATCH`) | `200` con todas las preferencias |
+| Nunca guardadas | `200 { "recommendation_frequency": "weekly" }` |
+| Valor fuera de la lista, `null`, campo desconocido | `400` |
+| Sin token | `401` |
+
+#### Qué tiene que hacer el frontend
+
+1. Habilitar la sección: leer con `GET` al abrir Configuración y guardar con **`PATCH`** (no `PUT`) al cambiar la opción.
+2. Mapear las opciones: Semanal → `weekly`, Cada 3 días → `every_3_days`, Diario → `daily`, Nunca → `never`.
+3. **Indicar que todavía no tiene efecto** (p. ej. "Próximamente"): el valor se guarda, pero no cambia las recomendaciones.
+
+#### Pendiente / fuera de alcance
+
+- Que la frecuencia tenga efecto. Habrá que decidir qué controla y qué significa "Nunca" (¿ocultar "Hecho para tus oídos"?).
+- Otras preferencias: se añadirán como columnas de `user_preferences` y como campos del mismo objeto.
+
+#### Verificación
+
+- `go test ./...` y `make test-db`; migración probada en ambos sentidos (detalle en `implementacion.md` §17).
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar):
+  - `GET` → `weekly`;
+  - `PATCH daily` y después `GET` → `daily`;
+  - `monthly` → `400`;
+  - el preflight `PATCH` desde el origen del frontend está permitido.
