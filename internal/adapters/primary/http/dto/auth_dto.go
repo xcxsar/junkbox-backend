@@ -34,6 +34,21 @@ type LogoutRequest struct {
 	AllSessions bool `json:"all_sessions,omitempty"`
 }
 
+// ChangePasswordRequest es el cuerpo de POST /api/v1/auth/password/change
+// (USER-02).
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// PasswordChangedResponse es la respuesta de POST /auth/password/change: el
+// mensaje y el par de tokens nuevo (las sesiones anteriores quedan
+// cerradas).
+type PasswordChangedResponse struct {
+	Message string `json:"message"`
+	domain.TokenPair
+}
+
 // ForgotPasswordRequest es el cuerpo de POST /api/v1/auth/password/forgot.
 type ForgotPasswordRequest struct {
 	Email string `json:"email"`

@@ -89,6 +89,13 @@ Este documento establece la especificación técnica, diseño de arquitectura y 
   - [14.5 Código](#145-código)
   - [14.6 Decisiones](#146-decisiones)
   - [14.7 Verificación](#147-verificación)
+- [15. USER-02: Cambiar la Contraseña con Sesión Iniciada](#15-user-02-cambiar-la-contraseña-con-sesión-iniciada)
+  - [15.1 Esquema: `password_attempts`](#151-esquema-password_attempts)
+  - [15.2 Flujo](#152-flujo)
+  - [15.3 El Token Reemitido y el Corte Global](#153-el-token-reemitido-y-el-corte-global)
+  - [15.4 Código](#154-código)
+  - [15.5 Decisiones](#155-decisiones)
+  - [15.6 Verificación](#156-verificación)
 
 ---
 
@@ -888,7 +895,7 @@ junkbox-backend/
 ├── db/
 │   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
 │   ├── migrations/
-│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05)
+│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02)
 │   ├── scripts/                 # ingest_songs.sql, truncate_all.sql, backfill_artists.sql (F3)
 │   └── seed/
 ├── internal/
@@ -904,7 +911,7 @@ junkbox-backend/
 │   │   │       │   └── auth_middleware_test.go
 │   │   │       ├── handlers_account.go           # AUTH-02: recuperación de contraseña y verificación de correo
 │   │   │       ├── handlers_account_test.go
-│   │   │       ├── handlers_auth.go
+│   │   │       ├── handlers_auth.go              # incluye ChangePassword (USER-02)
 │   │   │       ├── handlers_auth_test.go
 │   │   │       ├── handlers_comments.go          # HOME-04: comentarios (métodos de SocialHandler)
 │   │   │       ├── handlers_home.go              # HOME-01: /home
@@ -923,7 +930,7 @@ junkbox-backend/
 │   │       ├── logmailer/                        # AUTH-02: MAIL_DRIVER=log (escribe los correos en la consola)
 │   │       │   └── mailer.go
 │   │       ├── postgres/
-│   │       │   ├── account_tx.go                 # AUTH-02: transacciones de tokens de correo + outbox
+│   │       │   ├── account_tx.go                 # AUTH-02: transacciones de tokens de correo + outbox; USER-02: ChangePassword
 │   │       │   ├── catalog_importer.go           # F3: importación transaccional desde Spotify
 │   │       │   ├── catalog_importer_test.go      # integración (TEST_DATABASE_URL)
 │   │       │   ├── comment_remover.go            # HOME-04: borrado lógico o físico de comentarios
@@ -933,6 +940,7 @@ junkbox-backend/
 │   │       │   ├── registration_tx.go            # AUTH-03: usuario + user_consents en una transacción
 │   │       │   ├── suggestion_store.go           # HOME-05: recálculo por lotes
 │   │       │   ├── tx.go                         # runInTx e isUniqueViolation
+│   │       │   ├── password_change_test.go       # USER-02: integración (TEST_DATABASE_URL)
 │   │       │   ├── user_profile_test.go          # USER-01: integración (TEST_DATABASE_URL)
 │   │       │   └── users_search_test.go          # SEARCH-04: integración (TEST_DATABASE_URL)
 │   │       ├── security/
@@ -952,9 +960,9 @@ junkbox-backend/
 │   │   │   ├── recommendation.go    # HOME-01: HomeFeed, HomeSection, RecommendationSeed, HomeItem
 │   │   │   ├── review.go            # F4: Target, Rating, Review, ReviewPage, RatingStats, ErrForbidden, ErrReviewAlreadyExists
 │   │   │   ├── social.go            # HOME-04, HOME-05 y SEARCH-04: FeedPage, PublicProfile, FollowPage, Comment, SuggestionPage, UserSearchResult
-│   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio (+ ErrUsernameTaken, ErrEmailTaken, RateLimitError, USER-01)
+│   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio (+ ErrUsernameTaken, ErrEmailTaken, RateLimitError, USER-01; ErrWrongPassword, USER-02)
 │   │   ├── ports/
-│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager
+│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager; ProfileStore (USER-01); PasswordAttemptStore, PasswordChangeTx (USER-02)
 │   │   │   ├── mail_ports.go            # AUTH-02: Mailer y stores de tokens de correo y outbox
 │   │   │   ├── music_ports.go           # F3: CatalogStore, CatalogImporter, MusicProvider, AudioFeaturesProvider, EmbeddingStore, EmbeddingQueue
 │   │   │   ├── recommendation_ports.go  # HOME-01: RecommendationStore
@@ -965,6 +973,7 @@ junkbox-backend/
 │   │       ├── artist_discography.go          # SEARCH-02 (+ _test)
 │   │       ├── audio_features_worker.go       # F3 (+ _test)
 │   │       ├── auth_service.go                # (+ _test)
+│   │       ├── password_change.go             # USER-02: AuthService.ChangePassword (+ _test)
 │   │       ├── catalog_enricher.go            # §4.8: imágenes y álbumes desde Spotify
 │   │       ├── catalog_enrichment_worker.go   # §4.8: respaldo en segundo plano (+ _test)
 │   │       ├── comment_service.go             # HOME-04 (+ _test)
@@ -1112,7 +1121,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
 5. **Servidor (`cmd/server.go`):**
    - Carga la configuración con `--config .env`; las variables del entorno tienen prioridad.
    - Abre el pool (10 conexiones abiertas, 5 inactivas, vida máxima de 1 h) y conecta los adaptadores.
-   - Lanza una goroutine que cada hora purga de `revoked_access_tokens` los tokens ya expirados. Desde AUTH-02 también purga los tokens de correo vencidos y los correos ya resueltos del outbox.
+   - Lanza una goroutine que cada hora purga de `revoked_access_tokens` los tokens ya expirados. Desde AUTH-02 también purga los tokens de correo vencidos y los correos ya resueltos del outbox, y desde USER-02, los intentos fallidos de contraseña de más de una hora.
    - Ante `SIGINT`/`SIGTERM` hace un shutdown elegante con 10 s de gracia.
 
 ---
@@ -3145,3 +3154,89 @@ El registro exige `display_name`: el handler responde 400 si falta, y `validateD
   - `router_test.go`: preflight `PATCH`.
   - `config_test.go`: `USERNAME_CHANGE_COOLDOWN`.
 - `make test-db`: `TestUpdateUserProfileContraPostgres` (cooldown atómico, `UNIQUE`, avatar y `CHECK` del nombre) y `TestConfirmEmailChangeContraPostgres` (efectos de la transacción, un solo uso, correo ocupado entretanto y `CHECK` de `new_email`) en `postgres/user_profile_test.go`.
+
+---
+
+## 15. USER-02: Cambiar la Contraseña con Sesión Iniciada
+
+`POST /api/v1/auth/password/change { current_password, new_password }` con Bearer. Contrato en el README (endpoint 33) y decisiones en [`docs/solicitudes.md` (USER-02)](docs/solicitudes.md).
+
+### 15.1 Esquema: `password_attempts`
+
+`db/migrations/20261204000017_password_attempts.sql` crea `password_attempts (id, user_id → users ON DELETE CASCADE, created_at)` con el índice `(user_id, created_at)`. Cada fila es una contraseña actual incorrecta. Las consultas están en `db/queries/password_attempts.sql`:
+- `CountRecentPasswordAttempts`: devuelve los intentos de la última hora y el más antiguo de ellos (`COALESCE(MIN(created_at), NOW())`), para calcular `Retry-After`. Es una ventana deslizante: cada intento deja de contar una hora después de hacerse.
+- `InsertPasswordAttempt` y `DeletePasswordAttempts`.
+- `PurgeOldPasswordAttempts`: la ejecuta la purga horaria de `cmd/server.go` y borra los de más de una hora.
+
+### 15.2 Flujo
+
+`AuthService.ChangePassword` (`internal/core/services/password_change.go`):
+
+1. Lee al usuario. Si no existe, devuelve `ErrInvalidCredentials` (401, como `Me`).
+2. **Límite:** si hay 5 intentos en la última hora, devuelve `*domain.RateLimitError` (429). Esto va **antes** de bcrypt: no se gasta CPU con quien está adivinando, y ni la contraseña correcta pasa mientras dure el bloqueo.
+3. **Contraseña actual:** si no coincide, registra el intento y devuelve `domain.ErrWrongPassword`. Se traduce a 401 con el mensaje `"la contraseña actual es incorrecta"`, distinto del `"no autorizado"` del middleware, para que el cliente no lo confunda con una sesión expirada.
+4. **Contraseña nueva:** `validatePassword` y una segunda comparación con bcrypt para rechazar que sea igual a la actual (400). Ninguno de los dos casos cuenta como intento.
+5. **`PasswordChangeTx.ChangePassword`** (`postgres.AccountTx`), en una transacción, como `ResetPassword`:
+   - `UpdateUserPassword`;
+   - `RevokeAllRefreshTokensByUser` y `RevokeAllUserAccessTokens` (corte global);
+   - `InvalidateEmailTokens(password_reset)`;
+   - `DeletePasswordAttempts`;
+   - encola `password_changed`, cuyo texto ya dice "cerramos todas tus sesiones".
+
+   Devuelve el `revoked_before` del corte.
+6. Espera al segundo siguiente al corte (§15.3) y emite un par nuevo con una familia nueva (`issuePair`).
+
+La sesión de la petición también se cierra: el access token no dice a qué familia de refresh tokens pertenece, así que no se puede cerrar "las demás" de forma selectiva. Por eso se cierran todas y se reemite un par. La respuesta es `{ message, access_token, refresh_token, expires_in }` (`dto.PasswordChangedResponse`).
+
+### 15.3 El Token Reemitido y el Corte Global
+
+`RevocationChecker` revoca todo access token cuyo `iat`, que va en segundos, **no sea posterior** al corte truncado a segundos (§3.5.3). Un token emitido en el mismo segundo del corte nacería revocado, y el cliente recibiría un 401 en su siguiente petición.
+
+`waitPastCut` espera hasta `corte truncado + 1 s` antes de llamar a `issuePair`. Con relojes sincronizados son menos de 1 s (0,5 s de media). Si la espera calculada supera `maxCutWait` (2 s), señal de que el reloj de la BD va adelantado respecto al del servidor, se registra en el log y se espera solo 2 s. `now` y `sleep` son campos de `AuthService` para poder probarlo sin dormir.
+
+Las alternativas eran:
+- Registrar el corte 1 s en el pasado: un token robado emitido en ese último segundo sobreviviría hasta su `exp`.
+- Guardar el `jti` nuevo como excepción al corte: una consulta más en cada petición autenticada.
+
+### 15.4 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261204000017_password_attempts.sql`, `db/queries/password_attempts.sql` |
+| Dominio | `ErrWrongPassword` en `domain/user.go` (reutiliza `RateLimitError` de USER-01) |
+| Puertos | `PasswordAttemptStore` y `PasswordChangeTx` en `ports/auth_ports.go` |
+| Servicio | `password_change.go`: `SetPasswordChange`, `ChangePassword`, `waitPastCut` |
+| Adaptadores | `postgres/account_tx.go` (`ChangePassword`); `http/handlers_auth.go` (`AuthHandler.ChangePassword`, 401 de `ErrWrongPassword`); `dto/auth_dto.go` (`ChangePasswordRequest`, `PasswordChangedResponse`); ruta en el grupo protegido de `router.go` |
+| Cableado | `cmd/server.go`: `authSvc.SetPasswordChange(postgres.NewAccountTx(db), queries)` y la purga de intentos |
+
+### 15.5 Decisiones
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Sesiones | Cerrar todas y reemitir un par | Cerrar todas sin reemitir; no cerrar; que lo elija el usuario |
+| Respuesta | `message` + tokens | `AuthResponse` (sin `message`) |
+| Efectos | Aviso por correo, invalidar enlaces de recuperación, todo en una transacción | — |
+| Contraseña actual incorrecta | 401 con mensaje propio | 400 (no choca con el interceptor de 401); 403; campo `code` |
+| Misma contraseña | Rechazar (400) | Permitir |
+| Límite | 5 por hora por usuario, solo en esta ruta, en una tabla | Columnas en `users` (ventana fija); en memoria; incluir `POST /users/me/email`; configurable |
+| Token reemitido | Esperar al segundo siguiente al corte | Corte 1 s en el pasado; excepción por `jti` |
+
+### 15.6 Verificación
+
+- `go test ./...`:
+  - `password_change_test.go` (servicio): cambio completo (hash, sesiones cerradas, familia nueva, aviso, espera de 500 ms), sin espera si ya pasó el segundo, espera acotada, contraseña actual incorrecta, límite (bloquea incluso la correcta y no cuenta), el acierto borra los intentos, nueva inválida o igual y usuario borrado.
+  - `handlers_auth_test.go`: Bearer obligatorio, campos requeridos y extra, 401 con mensaje propio y forma de la respuesta.
+- `make test-db`: `TestChangePasswordContraPostgres` (`postgres/password_change_test.go`):
+  - ventana de una hora y el intento más antiguo;
+  - efectos de la transacción;
+  - el corte devuelto es el guardado;
+  - purga.
+- Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local (2026-12-04), con un usuario temporal que después se borró:
+  - actual incorrecta → 401 con mensaje propio;
+  - misma contraseña → 400;
+  - cambio → 200 en ≈1,5 s;
+  - `/auth/me` con el token nuevo al instante → 200 y con el anterior → 401;
+  - login con la nueva → 200;
+  - 5 fallos → 401 y el sexto → 429 con `Retry-After: 3599`;
+  - el aviso llegó a Mailpit.

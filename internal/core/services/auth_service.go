@@ -64,6 +64,13 @@ type AuthService struct {
 	// verification envía el correo de verificación tras el registro. Es
 	// opcional (nil en tests que no lo usan).
 	verification VerificationSender
+	// passwordChange y passwordAttempts habilitan ChangePassword (USER-02);
+	// se configuran con SetPasswordChange.
+	passwordChange   ports.PasswordChangeTx
+	passwordAttempts ports.PasswordAttemptStore
+	// now y sleep se sustituyen en los tests de ChangePassword.
+	now   func() time.Time
+	sleep func(time.Duration)
 }
 
 // VerificationSender envía el enlace de verificación a un usuario recién
@@ -82,7 +89,7 @@ func (s *AuthService) SetVerificationSender(v VerificationSender) {
 // refresh tokens (típicamente 168h, desde config) y termsVersion la versión
 // de los documentos legales que se registra al aceptar en el alta.
 func NewAuthService(users ports.UserStore, registration ports.RegistrationTx, tokens ports.TokenStore, revocation ports.RevocationStore, hasher ports.PasswordHasher, jwt ports.TokenManager, refreshTTL time.Duration, termsVersion string) *AuthService {
-	return &AuthService{users: users, registration: registration, tokens: tokens, revocation: revocation, hasher: hasher, jwt: jwt, refreshTTL: refreshTTL, termsVersion: termsVersion}
+	return &AuthService{users: users, registration: registration, tokens: tokens, revocation: revocation, hasher: hasher, jwt: jwt, refreshTTL: refreshTTL, termsVersion: termsVersion, now: time.Now, sleep: time.Sleep}
 }
 
 // RegisterInput son los datos de alta de un usuario. DisplayName es

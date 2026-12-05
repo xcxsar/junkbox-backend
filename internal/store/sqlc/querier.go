@@ -27,6 +27,10 @@ type Querier interface {
 	// un único UPDATE, dos peticiones concurrentes no pueden consumirlo dos veces.
 	ConsumeEmailToken(ctx context.Context, arg ConsumeEmailTokenParams) (uuid.UUID, error)
 	CountRecentEmailTokens(ctx context.Context, arg CountRecentEmailTokensParams) (int64, error)
+	// CountRecentPasswordAttempts devuelve los intentos fallidos de la última
+	// hora y el más antiguo de ellos (NOW() si no hay), que marca cuándo vuelve
+	// a haber un intento disponible.
+	CountRecentPasswordAttempts(ctx context.Context, userID uuid.UUID) (CountRecentPasswordAttemptsRow, error)
 	CountReplies(ctx context.Context, parentID *uuid.UUID) (int64, error)
 	CountReviewsByTarget(ctx context.Context, arg CountReviewsByTargetParams) (int64, error)
 	CountSongs(ctx context.Context) (int64, error)
@@ -49,6 +53,7 @@ type Querier interface {
 	// DeleteEmptyDeletedRoot borra un raíz ya eliminado que se quedó sin
 	// respuestas.
 	DeleteEmptyDeletedRoot(ctx context.Context, id uuid.UUID) error
+	DeletePasswordAttempts(ctx context.Context, userID uuid.UUID) error
 	DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteSuggestions(ctx context.Context) error
@@ -111,6 +116,7 @@ type Querier interface {
 	GetUserRating(ctx context.Context, arg GetUserRatingParams) (Rating, error)
 	// new_email solo se envía con el propósito email_change (CHECK en la tabla).
 	InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error
+	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
 	// InsertSuggestions arma, para cada usuario, hasta max_per_user
 	// sugerencias: primero quienes comparten artistas que les gustan (más
@@ -204,6 +210,7 @@ type Querier interface {
 	PurgeExpiredRevokedTokens(ctx context.Context) (int64, error)
 	// PurgeOldOutbox borra los correos ya resueltos: contienen enlaces con token.
 	PurgeOldOutbox(ctx context.Context) (int64, error)
+	PurgeOldPasswordAttempts(ctx context.Context) (int64, error)
 	// RecommendSimilarTracks excluye la semilla, sus duplicados (mismo título y
 	// artista con otro track_id) y lo que el usuario ya calificó o reseñó.
 	// Con genre NULL no filtra por género.

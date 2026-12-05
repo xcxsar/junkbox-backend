@@ -959,7 +959,7 @@ Formato completo en el README (endpoints 30–32).
 #### Pendiente / fuera de alcance
 
 - No hay subida de imágenes: la foto es una URL.
-- No hay cambio de contraseña con sesión iniciada (solo la recuperación por correo).
+- No hay cambio de contraseña con sesión iniciada (solo la recuperación por correo). *(Actualización: resuelto en USER-02.)*
 - No hay una forma de ver ni cancelar un cambio de correo pendiente; caduca solo a las 24 h o lo reemplaza uno nuevo.
 - Los enlaces antiguos a `/users/{username}` dejan de funcionar tras cambiar el username (los de UUID siguen funcionando).
 
@@ -967,3 +967,65 @@ Formato completo en el README (endpoints 30–32).
 
 - `go test ./...`: `profile_service_test.go`, las pruebas de cambio de correo de `account_email_service_test.go`, `handlers_profile_test.go`, las del registro sin nombre (`auth_service_test.go` y `handlers_auth_test.go`), el preflight `PATCH` (`router_test.go`) y `TestUsernameChangeCooldown` (`config_test.go`).
 - `make test-db`: `TestUpdateUserProfileContraPostgres` y `TestConfirmEmailChangeContraPostgres` (`internal/adapters/secondary/postgres/user_profile_test.go`).
+
+---
+
+### USER-02 · Cambiar la contraseña con sesión iniciada
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-04
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+Solo existía el restablecimiento por correo. Se pidió `POST /api/v1/auth/password/change { current_password, new_password }` con Bearer → `200 { message }`, con `401` si la actual no coincide y `400` si la nueva no cumple `validatePassword`. Opcionalmente, cerrar las demás sesiones.
+
+Mientras tanto, por decisión del propietario, "Cambiar contraseña" enviaba el enlace de recuperación (`/auth/password/forgot`) al correo del usuario.
+
+#### Decisión
+
+| Tema | Decisión |
+| --- | --- |
+| Sesiones | Se cierran **todas** y se devuelve un par de tokens nuevo, para que el usuario siga dentro en este dispositivo. El access token no sabe a qué sesión pertenece, así que "las demás" no se pueden cerrar de forma selectiva |
+| Respuesta | `{ message, access_token, refresh_token, expires_in }` |
+| Efectos | En una transacción: aviso por correo ("Tu contraseña de JunkBox se cambió") e invalidación de los enlaces de recuperación pendientes |
+| Contraseña actual incorrecta | `401` con el mensaje propio `"la contraseña actual es incorrecta"` |
+| Misma contraseña | `400` |
+| Fuerza bruta | 5 contraseñas actuales incorrectas por usuario y hora → `429` con `Retry-After`; mientras dure, ni la correcta pasa |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 33).
+
+```json
+{ "current_password": "Password123!", "new_password": "NuevaClave9$" }
+```
+
+| Caso | Respuesta |
+| --- | --- |
+| OK | `200 { "message": "Contraseña actualizada. Cerramos tus otras sesiones.", "access_token", "refresh_token", "expires_in" }` |
+| Falta un campo; nueva inválida o igual a la actual | `400` |
+| Contraseña actual incorrecta | `401 {"error": "la contraseña actual es incorrecta"}` |
+| Sin token o token inválido | `401 {"error": "no autorizado"}` |
+| 5 contraseñas actuales incorrectas en la última hora | `429` con `Retry-After` (segundos) |
+
+La respuesta tarda entre 0,5 y 1,5 s: hay tres operaciones bcrypt y una espera para que el access token nuevo no nazca revocado por el cierre de sesiones.
+
+#### Qué tiene que hacer el frontend
+
+1. Reemplazar la alternativa (enviar el enlace de `/auth/password/forgot`) por un formulario con la contraseña actual y la nueva que llame a este endpoint.
+2. Con `200`, **guardar el `access_token` y el `refresh_token` nuevos**: los anteriores quedan revocados.
+3. **Excluir esta respuesta del interceptor de 401:** `"la contraseña actual es incorrecta"` es un error del formulario, no una sesión expirada. Mostrarlo junto al campo sin refrescar el token ni cerrar la sesión.
+4. Ante `429`, mostrar el mensaje (dice cuánto falta) y deshabilitar el envío durante `Retry-After` segundos.
+5. Mostrar un indicador de carga: la respuesta puede tardar hasta 1,5 s.
+
+#### Pendiente / fuera de alcance
+
+- El límite de intentos solo cubre esta ruta. `POST /users/me/email` (USER-01) también pide la contraseña y sigue sin límite propio, más allá de los 3 enlaces por hora.
+- El login tampoco tiene límite de intentos.
+- El límite cuenta por usuario, no por IP.
+
+#### Verificación
+
+- `go test ./...`: `password_change_test.go` (servicio) y `TestChangePasswordHTTP` / `TestPasswordChangedResponse` (`handlers_auth_test.go`).
+- `make test-db`: `TestChangePasswordContraPostgres` (`internal/adapters/secondary/postgres/password_change_test.go`). Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar): actual incorrecta → 401 con su mensaje; misma contraseña → 400; cambio → 200 en ≈1,5 s; el token nuevo funciona al instante y el anterior responde 401; el login funciona con la nueva; cinco fallos y el sexto → 429 con `Retry-After: 3599`; el aviso llegó a Mailpit.

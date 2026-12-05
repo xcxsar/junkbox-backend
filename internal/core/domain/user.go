@@ -29,6 +29,10 @@ var (
 	ErrUsernameTaken = errors.New("perfil: el username ya está registrado")
 	// ErrEmailTaken: el correo nuevo ya pertenece a otra cuenta (USER-01).
 	ErrEmailTaken = errors.New("perfil: el email ya está registrado")
+	// ErrWrongPassword: la contraseña actual no coincide al cambiarla con
+	// sesión iniciada (USER-02). Es distinto de ErrInvalidCredentials para
+	// que el cliente no lo confunda con una sesión expirada.
+	ErrWrongPassword = errors.New("auth: la contraseña actual es incorrecta")
 )
 
 // ValidationError indica datos de entrada inválidos. Su mensaje es apto

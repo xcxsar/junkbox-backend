@@ -81,6 +81,7 @@ func runServer(cmd *cobra.Command) {
 		VerifyTTL:   cfg.EmailVerificationTTL,
 	})
 	authSvc.SetVerificationSender(accountSvc)
+	authSvc.SetPasswordChange(postgres.NewAccountTx(db), queries)
 	outboxWorker := services.NewEmailOutboxWorker(postgres.NewOutboxStore(db), mailer, services.EmailOutboxWorkerConfig{})
 	outboxDone := make(chan struct{})
 	go func() {
@@ -185,7 +186,8 @@ func runServer(cmd *cobra.Command) {
 
 // purgeRevokedTokens borra periódicamente los access tokens revocados que
 // ya expiraron (no aportan nada una vez pasado su exp), los tokens de correo
-// vencidos y los correos ya resueltos del outbox. Se detiene con ctx.
+// vencidos, los correos ya resueltos del outbox y los intentos fallidos de
+// contraseña de más de una hora. Se detiene con ctx.
 func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -197,6 +199,7 @@ func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 			purge(ctx, "tokens revocados", q.PurgeExpiredRevokedTokens)
 			purge(ctx, "tokens de correo expirados", q.PurgeExpiredEmailTokens)
 			purge(ctx, "outbox de correo", q.PurgeOldOutbox)
+			purge(ctx, "intentos de contraseña", q.PurgeOldPasswordAttempts)
 		}
 	}
 }

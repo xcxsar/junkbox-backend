@@ -138,6 +138,34 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"message": "sesión cerrada"})
 }
 
+// ChangePassword: POST /api/v1/auth/password/change (requiere
+// AuthMiddleware). Cierra todas las sesiones y devuelve un par nuevo para
+// seguir dentro en este dispositivo.
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	var req dto.ChangePasswordRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		return
+	}
+	if req.CurrentPassword == "" || req.NewPassword == "" {
+		writeError(w, http.StatusBadRequest, "current_password y new_password son requeridos")
+		return
+	}
+	pair, err := h.auth.ChangePassword(r.Context(), claims, req.CurrentPassword, req.NewPassword)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.PasswordChangedResponse{Message: msgPasswordChanged, TokenPair: *pair})
+}
+
+// msgPasswordChanged es el mensaje de POST /auth/password/change.
+const msgPasswordChanged = "Contraseña actualizada. Cerramos tus otras sesiones."
+
 // Me: GET /api/v1/auth/me (requiere AuthMiddleware).
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	claims, ok := middleware.ClaimsFromContext(r.Context())
@@ -177,6 +205,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusTooManyRequests, rateLimit.Msg)
 	case errors.Is(err, domain.ErrInvalidCredentials):
 		writeError(w, http.StatusUnauthorized, "credenciales inválidas")
+	case errors.Is(err, domain.ErrWrongPassword):
+		// 401 con mensaje propio: el cliente no debe tratarlo como sesión
+		// expirada (USER-02).
+		writeError(w, http.StatusUnauthorized, "la contraseña actual es incorrecta")
 	case errors.Is(err, domain.ErrRefreshReuse):
 		// Familia revocada: el cliente debe volver a login.
 		writeError(w, http.StatusUnauthorized, "refresh token reutilizado; sesión revocada")

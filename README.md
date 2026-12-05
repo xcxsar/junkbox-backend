@@ -343,6 +343,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `POST` | `/api/v1/auth/logout` | Bearer | Cierre de sesión y revocación en denylist |
 | `POST` | `/api/v1/auth/password/forgot` | — | Solicitud de enlace de recuperación de contraseña |
 | `POST` | `/api/v1/auth/password/reset` | Token del correo | Restablecimiento de contraseña con el enlace recibido |
+| `POST` | `/api/v1/auth/password/change` | Bearer + contraseña | Cambio de contraseña con sesión iniciada; cierra las demás sesiones y devuelve tokens nuevos |
 | `POST` | `/api/v1/auth/email/verify` | Token del correo | Verificación del correo electrónico |
 | `POST` | `/api/v1/auth/email/verify/resend` | Bearer | Reenvío del enlace de verificación |
 | `GET` | `/api/v1/music/search` | Bearer | Búsqueda difusa en catálogo local con fallback a Spotify |
@@ -1483,6 +1484,47 @@ curl -i -X POST http://localhost:8080/api/v1/users/me/email/confirm \
 
 ---
 
+#### 33. Cambiar la Contraseña con Sesión Iniciada (`POST /api/v1/auth/password/change`)
+Cambia la contraseña del usuario autenticado sabiendo la actual. Sin sesión se usa la recuperación por correo (endpoints 7 y 8). En una sola transacción:
+- guarda la contraseña nueva;
+- **cierra todas las sesiones** (refresh tokens y access tokens), incluida la de la petición;
+- invalida los enlaces de recuperación pendientes;
+- envía al correo del usuario el aviso "Tu contraseña de JunkBox se cambió".
+
+Después **devuelve un par de tokens nuevo**, para que el usuario siga dentro en este dispositivo. El cliente debe reemplazar los suyos: los anteriores ya no sirven.
+
+**Cuerpo de la petición (JSON):**
+- `current_password` (string, obligatorio): contraseña actual.
+- `new_password` (string, obligatorio): contraseña nueva, con las reglas del registro y distinta de la actual.
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/auth/password/change \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "current_password": "Password123!", "new_password": "NuevaClave9$" }'
+```
+
+**Respuesta (`200 OK`):**
+```json
+{
+  "message": "Contraseña actualizada. Cerramos tus otras sesiones.",
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refresh_token": "Xq9tB2fM...",
+  "expires_in": 900
+}
+```
+
+La respuesta tarda entre 0,5 y 1,5 s. Hay tres comparaciones o cálculos con bcrypt, y el servidor espera al segundo siguiente al cierre de sesiones, porque un access token emitido en ese mismo segundo nacería revocado por el corte global.
+
+**Errores:**
+- `400 Bad Request`: falta un campo, la nueva no cumple las reglas o es igual a la actual. No cuenta como intento fallido.
+- `401 Unauthorized`:
+  - `{ "error": "la contraseña actual es incorrecta" }`: cuenta como intento fallido. **No significa que la sesión expiró**: el interceptor del cliente no debe refrescar el token ni cerrar la sesión ante este mensaje.
+  - `{ "error": "no autorizado" }`: sin token o con un token inválido, como en cualquier ruta protegida.
+- `429 Too Many Requests`: 5 contraseñas actuales incorrectas en la última hora. Mientras dure, ni la correcta pasa. Incluye `Retry-After` (segundos hasta que el intento más antiguo salga de la hora). Cambiar la contraseña con éxito reinicia el contador.
+
+---
+
 ### Formato Estándar de Errores
 
 Todas las respuestas con error devuelven formato JSON uniforme:
@@ -1494,11 +1536,11 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 ```
 
 - `400 Bad Request`: parámetros faltantes, JSON malformado (incluidos campos desconocidos) o campos con formato inválido (p. ej. `type` distinto de `track`/`artist`/`album`, `target_type` distinto de `song`/`album`/`artist`, `limit` fuera de 1–50, un `{id}` o `target_id` que no es ni un ID local ni un ID de Spotify, `score` fuera de 0.5–5.0 o que no es múltiplo de 0.5, `content` de reseña fuera de 5–5000 caracteres, o `display_name` vacío o `null`).
-- `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, contraseña incorrecta al pedir un cambio de correo, o token de correo (recuperación, verificación o cambio de correo) inválido, usado o expirado.
+- `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, contraseña incorrecta al pedir un cambio de correo, contraseña actual incorrecta al cambiarla (`"la contraseña actual es incorrecta"`, que no indica sesión expirada), o token de correo (recuperación, verificación o cambio de correo) inválido, usado o expirado.
 - `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario.
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
 - `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo.
-- `429 Too Many Requests`: cambio de username antes de `USERNAME_CHANGE_COOLDOWN` o más de 3 cambios de correo por hora. Incluye la cabecera `Retry-After` (segundos).
+- `429 Too Many Requests`: cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla. Incluye la cabecera `Retry-After` (segundos).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).
 

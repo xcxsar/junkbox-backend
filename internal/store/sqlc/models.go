@@ -155,6 +155,12 @@ type Follow struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type PasswordAttempt struct {
+	ID        uuid.UUID `json:"id"`
+	UserID    uuid.UUID `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type Rating struct {
 	ID        uuid.UUID     `json:"id"`
 	UserID    uuid.UUID     `json:"user_id"`

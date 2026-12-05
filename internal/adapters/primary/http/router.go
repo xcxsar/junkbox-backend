@@ -76,6 +76,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 			r.Use(chimw.AuthMiddleware(opts.JWT, opts.Revocation))
 			r.Get("/auth/me", opts.Auth.Me)
 			r.Post("/auth/logout", opts.Auth.Logout)
+			r.Post("/auth/password/change", opts.Auth.ChangePassword)
 			if opts.Account != nil {
 				r.Post("/auth/email/verify/resend", opts.Account.ResendVerification)
 			}

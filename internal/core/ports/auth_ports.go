@@ -28,6 +28,23 @@ type ProfileStore interface {
 	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
 }
 
+// PasswordAttemptStore registra las contraseñas actuales incorrectas al
+// cambiar la contraseña con sesión iniciada (USER-02).
+type PasswordAttemptStore interface {
+	CountRecentPasswordAttempts(ctx context.Context, userID uuid.UUID) (sqlc.CountRecentPasswordAttemptsRow, error)
+	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
+}
+
+// PasswordChangeTx cambia la contraseña con sesión iniciada (USER-02) en
+// una transacción: guarda el hash nuevo, cierra todas las sesiones (refresh
+// tokens y corte global de access tokens), invalida los enlaces de
+// recuperación pendientes, borra los intentos fallidos y encola el aviso que
+// construye notify. Devuelve el instante del corte global, para no emitir un
+// access token que nazca revocado por él.
+type PasswordChangeTx interface {
+	ChangePassword(ctx context.Context, userID uuid.UUID, newHash string, notify func(sqlc.User) (domain.Email, error)) (time.Time, error)
+}
+
 // RegistrationTx crea el usuario y registra sus consentimientos
 // (domain.RegistrationConsents con la versión dada) en una sola transacción:
 // no queda una cuenta sin consentimiento guardado.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -24,7 +25,10 @@ func NewAccountTx(db *sql.DB) *AccountTx {
 	return &AccountTx{db: db}
 }
 
-var _ ports.AccountTx = (*AccountTx)(nil)
+var (
+	_ ports.AccountTx        = (*AccountTx)(nil)
+	_ ports.PasswordChangeTx = (*AccountTx)(nil)
+)
 
 // IssueEmailToken invalida los tokens pendientes del mismo propósito, guarda
 // el nuevo y encola su correo.
@@ -78,6 +82,46 @@ func (a *AccountTx) ResetPassword(ctx context.Context, tokenHash, newHash string
 		}
 		return enqueue(ctx, q, email)
 	})
+}
+
+// ChangePassword implementa ports.PasswordChangeTx (USER-02): cambia la
+// contraseña con sesión iniciada, cierra todas las sesiones, invalida los
+// enlaces de recuperación pendientes, borra los intentos fallidos y encola el
+// aviso. Devuelve el revoked_before del corte global (el NOW() de la
+// transacción).
+func (a *AccountTx) ChangePassword(ctx context.Context, userID uuid.UUID, newHash string, notify func(sqlc.User) (domain.Email, error)) (time.Time, error) {
+	var cut time.Time
+	err := runInTx(ctx, a.db, func(q *sqlc.Queries) error {
+		if err := q.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{ID: userID, HashedPassword: newHash}); err != nil {
+			return fmt.Errorf("postgres: actualizar contraseña: %w", err)
+		}
+		if err := q.RevokeAllRefreshTokensByUser(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: revocar refresh tokens: %w", err)
+		}
+		if err := q.RevokeAllUserAccessTokens(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: corte global de access tokens: %w", err)
+		}
+		var err error
+		if cut, err = q.GetUserAccessRevocation(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: leer corte global: %w", err)
+		}
+		if err := q.InvalidateEmailTokens(ctx, sqlc.InvalidateEmailTokensParams{UserID: userID, Purpose: sqlc.EmailTokenPurposePasswordReset}); err != nil {
+			return fmt.Errorf("postgres: invalidar enlaces de recuperación: %w", err)
+		}
+		if err := q.DeletePasswordAttempts(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: borrar intentos fallidos: %w", err)
+		}
+		user, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("postgres: leer usuario: %w", err)
+		}
+		email, err := notify(user)
+		if err != nil {
+			return err
+		}
+		return enqueue(ctx, q, email)
+	})
+	return cut, err
 }
 
 // VerifyEmail consume el token de verificación y marca el email.
