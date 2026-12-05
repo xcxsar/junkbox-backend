@@ -32,7 +32,7 @@ type PublicProfile struct {
 	ID             uuid.UUID `json:"id"`
 	Username       string    `json:"username"`
 	DisplayName    string    `json:"display_name"`
-	AvatarURL      *string   `json:"avatar_url"`
+	AvatarURL      string    `json:"avatar_url"`
 	CreatedAt      time.Time `json:"created_at"`
 	FollowersCount int64     `json:"followers_count"`
 	FollowingCount int64     `json:"following_count"`

@@ -23,22 +23,22 @@ RETURNING id, username, email, display_name, avatar_url, created_at, updated_at,
 `
 
 type CreateUserParams struct {
-	Username       string         `json:"username"`
-	Email          string         `json:"email"`
-	HashedPassword string         `json:"hashed_password"`
-	DisplayName    string         `json:"display_name"`
-	AvatarUrl      sql.NullString `json:"avatar_url"`
+	Username       string `json:"username"`
+	Email          string `json:"email"`
+	HashedPassword string `json:"hashed_password"`
+	DisplayName    string `json:"display_name"`
+	AvatarUrl      string `json:"avatar_url"`
 }
 
 type CreateUserRow struct {
-	ID              uuid.UUID      `json:"id"`
-	Username        string         `json:"username"`
-	Email           string         `json:"email"`
-	DisplayName     string         `json:"display_name"`
-	AvatarUrl       sql.NullString `json:"avatar_url"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	EmailVerifiedAt sql.NullTime   `json:"email_verified_at"`
+	ID              uuid.UUID    `json:"id"`
+	Username        string       `json:"username"`
+	Email           string       `json:"email"`
+	DisplayName     string       `json:"display_name"`
+	AvatarUrl       string       `json:"avatar_url"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+	EmailVerifiedAt sql.NullTime `json:"email_verified_at"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
@@ -200,32 +200,38 @@ func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPassword
 const updateUserProfile = `-- name: UpdateUserProfile :one
 UPDATE users SET
     display_name = COALESCE($1, display_name),
-    avatar_url = CASE WHEN $2::bool THEN $3 ELSE avatar_url END,
-    username = COALESCE($4::text, username),
+    avatar_url = CASE
+        WHEN $2::bool
+            THEN COALESCE($3::text, $4::text || COALESCE($5::text, username))
+        ELSE avatar_url
+    END,
+    username = COALESCE($5::text, username),
     username_changed_at = CASE
-        WHEN $4::text IS NOT NULL AND $4::text <> username THEN NOW()
+        WHEN $5::text IS NOT NULL AND $5::text <> username THEN NOW()
         ELSE username_changed_at
     END
-WHERE id = $5
-  AND ($4::text IS NULL
-       OR $4::text = username
+WHERE id = $6
+  AND ($5::text IS NULL
+       OR $5::text = username
        OR username_changed_at IS NULL
-       OR username_changed_at <= NOW() - make_interval(secs => $6::float8))
+       OR username_changed_at <= NOW() - make_interval(secs => $7::float8))
 RETURNING id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 `
 
 type UpdateUserProfileParams struct {
-	DisplayName     sql.NullString `json:"display_name"`
-	SetAvatarUrl    bool           `json:"set_avatar_url"`
-	AvatarUrl       sql.NullString `json:"avatar_url"`
-	Username        sql.NullString `json:"username"`
-	ID              uuid.UUID      `json:"id"`
-	CooldownSeconds float64        `json:"cooldown_seconds"`
+	DisplayName       sql.NullString `json:"display_name"`
+	SetAvatarUrl      bool           `json:"set_avatar_url"`
+	AvatarUrl         sql.NullString `json:"avatar_url"`
+	DefaultAvatarBase string         `json:"default_avatar_base"`
+	Username          sql.NullString `json:"username"`
+	ID                uuid.UUID      `json:"id"`
+	CooldownSeconds   float64        `json:"cooldown_seconds"`
 }
 
 // UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
-// y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
-// con set_avatar_url. Un username distinto del actual exige que haya pasado
+// y username NULL = no cambiar; avatar_url se cambia solo con set_avatar_url,
+// y si además va NULL vuelve al robot por defecto (USER-03):
+// default_avatar_base || el username resultante. Un username distinto del actual exige que haya pasado
 // el cooldown desde el último cambio y renueva username_changed_at; si no ha
 // pasado, no actualiza nada y no devuelve filas.
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error) {
@@ -233,6 +239,7 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		arg.DisplayName,
 		arg.SetAvatarUrl,
 		arg.AvatarUrl,
+		arg.DefaultAvatarBase,
 		arg.Username,
 		arg.ID,
 		arg.CooldownSeconds,

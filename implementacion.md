@@ -96,6 +96,7 @@ Este documento establece la especificación técnica, diseño de arquitectura y 
   - [15.4 Código](#154-código)
   - [15.5 Decisiones](#155-decisiones)
   - [15.6 Verificación](#156-verificación)
+- [16. USER-03: Avatar por Defecto](#16-user-03-avatar-por-defecto)
 
 ---
 
@@ -1045,7 +1046,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Enviar un refresh token ya revocado después del logout dispara la detección de reuso y revoca su familia; es intencional.
 5. `Me(ctx, claims) (*UserProfile, error)`: resuelve el perfil a partir de `claims.UserID`. Si el usuario ya no existe, devuelve `ErrInvalidCredentials` (401).
 
-`UserProfile` (JSON): `id`, `username`, `email`, `display_name` (string o `null`), `avatar_url` (string o `null`), `email_verified` (AUTH-02) y `created_at`.
+`UserProfile` (JSON): `id`, `username`, `email`, `display_name` (string; `null` hasta USER-01), `avatar_url` (string; `null` hasta USER-03), `email_verified` (AUTH-02) y `created_at`.
 
 ---
 
@@ -3088,7 +3089,7 @@ Configuración permite cambiar el nombre visible, el username, la foto y el corr
 
 ### 14.2 Edición del Perfil (`PATCH /users/me`)
 
-- **Ausente frente a `null`:** `dto.UpdateProfileRequest` usa `json.RawMessage`. Un campo ausente queda en `nil` (no cambia) y uno enviado como `null` queda como `"null"`. El handler rechaza `null` en `display_name` y `username`; en `avatar_url`, `null` borra la foto. `decodeBody` rechaza campos desconocidos, así que `email` responde 400.
+- **Ausente frente a `null`:** `dto.UpdateProfileRequest` usa `json.RawMessage`. Un campo ausente queda en `nil` (no cambia) y uno enviado como `null` queda como `"null"`. El handler rechaza `null` en `display_name` y `username`; en `avatar_url`, `null` borra la foto (desde USER-03 vuelve al robot por defecto, §16). `decodeBody` rechaza campos desconocidos, así que `email` responde 400.
 - **Una sola consulta:** `UpdateUserProfile` (`db/queries/users.sql`) aplica solo lo enviado (`COALESCE` con `sqlc.narg` y la bandera `set_avatar_url` para poder poner `NULL`). Si el username cambia de verdad, exige `username_changed_at IS NULL OR username_changed_at <= NOW() - cooldown` en el mismo `WHERE` y renueva la fecha. Así, dos peticiones simultáneas no pueden saltarse el límite, y un cambio rechazado no aplica tampoco el resto de campos.
 - **Sin filas:** `ProfileService.Update` relee al usuario. Si no existe, devuelve `ErrInvalidCredentials` (401, como `Me`). Si existe, el cooldown no ha pasado y devuelve `*domain.RateLimitError` con `RetryAt = username_changed_at + cooldown`; `writeServiceError` responde 429 con `Retry-After`.
 - **`23505`:** la única restricción `UNIQUE` que puede romper la consulta es la del username, y se traduce a `ErrUsernameTaken` (409 `"el username ya está registrado"`).
@@ -3240,3 +3241,36 @@ Las alternativas eran:
   - login con la nueva → 200;
   - 5 fallos → 401 y el sexto → 429 con `Retry-After: 3599`;
   - el aviso llegó a Mailpit.
+
+---
+
+## 16. USER-03: Avatar por Defecto
+
+Toda cuenta tiene avatar: si no elige uno, recibe el robot "bottts" de DiceBear con su username como semilla, como los usuarios del seed. Decisiones en [`docs/solicitudes.md` (USER-03)](docs/solicitudes.md).
+
+- **URL:** la constante `defaultAvatarBase` (`https://api.dicebear.com/7.x/bottts/svg?seed=`) y `defaultAvatarURL(username)` en `auth_service.go`. No es configurable. El username no necesita escaparse, porque solo admite `[a-z0-9_.]`.
+- **Registro:** si `avatar_url` falta o queda vacío tras el `trim`, `Register` guarda el robot del username ya normalizado.
+- **`PATCH /users/me`:** `avatar_url: null` o `""` vuelve al robot. Se resuelve en la propia consulta, sin otra lectura: `COALESCE(narg(avatar_url), default_avatar_base || COALESCE(narg(username), username))`, así que si el username cambia en el mismo UPDATE se usa el nuevo. `ProfileService` pasa `defaultAvatarBase` como parámetro para que la URL viva en un solo sitio de Go. Cambiar solo el username no toca el avatar guardado: el robot se conserva aunque su semilla ya no coincida.
+- **Migración `20261205000018_default_avatar.sql`:** rellena los `avatar_url` nulos o en blanco con el robot de su username (repite la URL base, porque una migración no puede leer la constante) y después pone `NOT NULL`. El `Down` quita el `NOT NULL`, pero no revierte el relleno. En la base local afectó a 2 cuentas.
+- **Tipos:** sqlc pasa `AvatarUrl` a `string` y `AvatarURL` es `string` en `UserProfile`, `PublicProfile` y `ReviewAuthor` (y en lo que lo embebe). El JSON ya nunca trae `null`.
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Dónde vive | Se guarda al registrarse | Calcularlo al responder (sin relleno, pero en todos los mapeos y sin poder distinguir "sin foto"); solo el frontend |
+| Semilla | `username`, como el seed y el respaldo del frontend | `id` (estable, pero distinto del robot que ya mostraba el frontend) |
+| URL | Constante en el código | Variable de entorno con `{seed}` |
+| Cuentas existentes | Relleno + `NOT NULL` | Dejarlas en `NULL` |
+| `avatar_url: null` en el PATCH | Vuelve al robot (cambia lo documentado en USER-01) | Dejar `NULL` |
+| Cambio de username | Conservar el robot guardado | Regenerarlo si seguía siendo el robot |
+
+**Verificación:**
+- `go test ./...`:
+  - `TestRegisterAvatarPorDefecto` (ausente y en blanco) y `TestRegisterAvatarPropio`;
+  - en `profile_service_test.go`: `TestProfileUpdateAvatar` (`null` y vacío vuelven al robot), `TestProfileUpdateAvatarPorDefectoConUsernameNuevo` y `TestProfileUpdateUsernameConservaElRobot`;
+  - `TestPatchUsersMeDistingueAusenteYNull`.
+- `make test-db`: `TestUpdateUserProfileContraPostgres`, que cubre el robot del username resultante, que el avatar se conserva al cambiar el username y el `NOT NULL`.
+- Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local, con un usuario temporal que después se borró:
+  - registro sin avatar → robot con `seed=u03_prueba`;
+  - foto propia → se respeta;
+  - `null` junto con el username `u03_nuevo` → robot con `seed=u03_nuevo`.

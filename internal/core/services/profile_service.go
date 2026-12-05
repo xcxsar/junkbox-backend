@@ -36,7 +36,8 @@ func NewProfileService(store ports.ProfileStore, cooldown time.Duration) *Profil
 
 // ProfileUpdate son los cambios pedidos; un campo nil no cambia.
 // DisplayName no se puede borrar (es obligatorio): el handler rechaza null.
-// AvatarURL solo se aplica con SetAvatarURL; nil o vacío la borra.
+// AvatarURL solo se aplica con SetAvatarURL; nil o vacío vuelve al robot por
+// defecto (USER-03) con el username resultante de este mismo cambio.
 type ProfileUpdate struct {
 	DisplayName  *string
 	Username     *string
@@ -48,7 +49,7 @@ type ProfileUpdate struct {
 // perfil resultante. Un username ocupado devuelve domain.ErrUsernameTaken y
 // uno cambiado antes del cooldown, *domain.RateLimitError.
 func (s *ProfileService) Update(ctx context.Context, userID uuid.UUID, in ProfileUpdate) (*domain.UserProfile, error) {
-	arg := sqlc.UpdateUserProfileParams{ID: userID, CooldownSeconds: s.cooldown.Seconds()}
+	arg := sqlc.UpdateUserProfileParams{ID: userID, CooldownSeconds: s.cooldown.Seconds(), DefaultAvatarBase: defaultAvatarBase}
 	if in.DisplayName != nil {
 		name := strings.TrimSpace(*in.DisplayName)
 		if err := validateDisplayName(name); err != nil {

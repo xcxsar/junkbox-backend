@@ -93,7 +93,8 @@ func NewAuthService(users ports.UserStore, registration ports.RegistrationTx, to
 }
 
 // RegisterInput son los datos de alta de un usuario. DisplayName es
-// obligatorio (USER-01) y AvatarURL opcional (cadena vacía = sin valor).
+// obligatorio (USER-01) y AvatarURL opcional: vacío = el robot por defecto
+// (USER-03).
 // TermsAccepted es obligatorio: sin aceptar los Términos y la Política de
 // Privacidad no hay alta.
 type RegisterInput struct {
@@ -113,6 +114,9 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*domain.T
 	in.AvatarURL = strings.TrimSpace(in.AvatarURL)
 	if err := validateRegister(in); err != nil {
 		return nil, nil, err
+	}
+	if in.AvatarURL == "" {
+		in.AvatarURL = defaultAvatarURL(in.Username)
 	}
 
 	exists, err := s.users.ExistsUserByEmailOrUsername(ctx, sqlc.ExistsUserByEmailOrUsernameParams{
@@ -135,7 +139,7 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*domain.T
 		Email:          in.Email,
 		HashedPassword: hash,
 		DisplayName:    in.DisplayName,
-		AvatarUrl:      nullString(in.AvatarURL),
+		AvatarUrl:      in.AvatarURL,
 	}, s.termsVersion)
 	if err != nil {
 		// Carrera: otro registro con el mismo email/username entró entre
@@ -394,6 +398,17 @@ func validateRegister(in RegisterInput) error {
 	return nil
 }
 
+// defaultAvatarBase es la URL del avatar por defecto (USER-03), el robot
+// "bottts" de DiceBear como el de los usuarios del seed, sin la semilla. La
+// migración 20261205000018_default_avatar.sql la repite para el relleno.
+const defaultAvatarBase = "https://api.dicebear.com/7.x/bottts/svg?seed="
+
+// defaultAvatarURL devuelve el robot por defecto de un username. No hace
+// falta escaparlo: validateUsername solo admite [a-z0-9_.].
+func defaultAvatarURL(username string) string {
+	return defaultAvatarBase + username
+}
+
 // reservedUsernames son los usernames que chocan con rutas fijas de
 // /users/{id}: chi prefiere la ruta fija, así que su perfil solo sería
 // accesible por UUID. Se rechazan en el registro y al cambiar el username.
@@ -516,7 +531,7 @@ func profileFromUser(u sqlc.User) domain.UserProfile {
 		Username:      u.Username,
 		Email:         u.Email,
 		DisplayName:   u.DisplayName,
-		AvatarURL:     stringPtr(u.AvatarUrl),
+		AvatarURL:     u.AvatarUrl,
 		EmailVerified: u.EmailVerifiedAt.Valid,
 		CreatedAt:     u.CreatedAt,
 	}

@@ -851,7 +851,7 @@ Implementación:
       "id": "b1000000-0000-0000-0000-000000000001",
       "username": "cesar_beltran",
       "display_name": "César David Beltrán Loredo",
-      "avatar_url": null,
+      "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
       "followed_by_me": false
     }
   ]
@@ -870,7 +870,7 @@ Implementación:
 
 1. Habilitar la pestaña "Usuarios" y llamar a `/users/search` con la misma consulta del Buscador.
 2. Usar `followed_by_me` para mostrar "Seguir"/"Siguiendo" en cada fila. Seguir o dejar de seguir sigue siendo `POST`/`DELETE /users/{id}/follow`.
-3. Mostrar el avatar por defecto cuando `avatar_url` sea `null`.
+3. Mostrar el avatar por defecto cuando `avatar_url` sea `null`. *(Actualización: desde USER-03 `avatar_url` nunca es `null`.)*
 
 #### Pendiente / fuera de alcance
 
@@ -931,7 +931,7 @@ Formato completo en el README (endpoints 30–32).
 | --- | --- | --- | --- |
 | `display_name` | No cambia | `400` | 1–100 caracteres (se recortan los espacios); vacío → `400` |
 | `username` | No cambia | `400` | Reglas del registro, sin `search` ni `suggestions` |
-| `avatar_url` | No cambia | Borra la foto | URL `http(s)`; `""` también la borra |
+| `avatar_url` | No cambia | Borra la foto *(desde USER-03: vuelve al robot por defecto)* | URL `http(s)`; `""` también la borra |
 
 | Caso | Respuesta |
 | --- | --- |
@@ -952,7 +952,7 @@ Formato completo en el README (endpoints 30–32).
 1. **Registro:** hacer obligatorio el nombre visible en el formulario.
 2. **Configuración:** habilitar "Guardar cambios" con `PATCH /users/me`, enviando solo los campos que cambiaron. Actualizar la sesión con el `UserProfile` de la respuesta.
 3. Mostrar el `409` del username junto al campo y, ante un `429`, el mensaje (incluye la fecha en la que podrá volver a cambiarlo).
-4. **"Cambiar foto":** pedir o generar una URL (p. ej. Dicebear) y enviarla en `avatar_url`; `null` la quita.
+4. **"Cambiar foto":** pedir o generar una URL (p. ej. Dicebear) y enviarla en `avatar_url`; `null` la quita. *(Desde USER-03, quitarla vuelve al robot por defecto.)*
 5. **Cambio de correo:** pedir el correo nuevo y la contraseña, llamar a `POST /users/me/email` y mostrar el mensaje.
 6. Crear la ruta `/confirmar-correo`: leer el token del fragmento (`#token=`), llamar a `POST /users/me/email/confirm` y, con `200`, cerrar la sesión local y llevar al login.
 
@@ -1029,3 +1029,54 @@ La respuesta tarda entre 0,5 y 1,5 s: hay tres operaciones bcrypt y una espera p
 - `go test ./...`: `password_change_test.go` (servicio) y `TestChangePasswordHTTP` / `TestPasswordChangedResponse` (`handlers_auth_test.go`).
 - `make test-db`: `TestChangePasswordContraPostgres` (`internal/adapters/secondary/postgres/password_change_test.go`). Migración probada en ambos sentidos.
 - Prueba manual contra el servidor local con un usuario temporal (borrado al terminar): actual incorrecta → 401 con su mensaje; misma contraseña → 400; cambio → 200 en ≈1,5 s; el token nuevo funciona al instante y el anterior responde 401; el login funciona con la nueva; cinco fallos y el sexto → 429 con `Retry-After: 3599`; el aviso llegó a Mailpit.
+
+---
+
+### USER-03 · Avatar por defecto
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-04
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+El propietario quiere el robot de DiceBear (`bottts`, como los usuarios del seed) para toda cuenta nueva, pero el backend guardaba `avatar_url = NULL` si el registro no lo enviaba. Se pidió que el backend asignara `https://api.dicebear.com/7.x/bottts/svg?seed=<username>` cuando falta `avatar_url`, o que confirmara que bastaba con que lo enviara el frontend.
+
+Mientras tanto, el registro del frontend enviaba esa URL, y `Avatar` la usaba como respaldo si `avatar_url` era `null` o no cargaba.
+
+#### Decisión
+
+| Tema | Decisión |
+| --- | --- |
+| Quién lo pone | El backend, al registrarse, si `avatar_url` falta o está vacío. Lo guarda en la BD |
+| Semilla | El `username` (ya en minúsculas), igual que hacía el frontend: el robot no cambia de aspecto |
+| URL | Fija: `https://api.dicebear.com/7.x/bottts/svg?seed=<username>` |
+| Cuentas existentes | Se rellenaron con el robot de su username, y `avatar_url` pasó a ser obligatorio en la BD |
+| Quitar la foto (`PATCH /users/me` con `avatar_url: null` o `""`) | Vuelve al robot, en lugar de dejar la cuenta sin avatar. **Cambia el contrato de USER-01** |
+| Cambio de username | El robot guardado se conserva; no se regenera |
+
+#### Contrato de la API
+
+- `POST /auth/register`: `avatar_url` sigue siendo opcional; si falta o está vacío, la respuesta trae el robot.
+- `PATCH /users/me`: `avatar_url: null` o `""` → el robot del username resultante (el nuevo, si también se cambia en la misma petición).
+- **`avatar_url` ya nunca es `null`** en ninguna respuesta: perfiles, `/auth/me`, reseñas, comentarios, seguidores, sugerencias y búsqueda de usuarios.
+
+#### Qué tiene que hacer el frontend
+
+1. Puede dejar de enviar la URL del robot en el registro. Seguir enviándola no hace daño, porque da el mismo resultado.
+2. Tratar `avatar_url` como string, no como `string | null`.
+3. En Configuración, "Quitar foto" ahora significa "volver al robot". Ajustar el texto si hace falta.
+4. Conservar el respaldo de `Avatar` solo para cuando la imagen no carga (p. ej. una URL propia caída o DiceBear no disponible).
+
+#### Pendiente / fuera de alcance
+
+- Las imágenes se sirven desde DiceBear: si su servicio no está disponible, el respaldo del frontend es lo único que queda.
+- Los usuarios del seed conservan sus semillas cortas (`seed=cesar`, etc.).
+
+#### Verificación
+
+- `go test ./...` y `make test-db`; migración probada en ambos sentidos (detalle en `implementacion.md` §16).
+- En la base local, el relleno dio robot a las 2 cuentas que no tenían avatar.
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar):
+  - registro sin avatar → `seed=u03_prueba`;
+  - foto propia → se respeta;
+  - `null` junto con el username `u03_nuevo` → `seed=u03_nuevo`.

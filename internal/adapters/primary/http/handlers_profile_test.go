@@ -41,7 +41,10 @@ func (s *profileStore) UpdateUserProfile(_ context.Context, arg sqlc.UpdateUserP
 		s.user.Username = arg.Username.String
 	}
 	if arg.SetAvatarUrl {
-		s.user.AvatarUrl = arg.AvatarUrl
+		s.user.AvatarUrl = arg.DefaultAvatarBase + s.user.Username
+		if arg.AvatarUrl.Valid {
+			s.user.AvatarUrl = arg.AvatarUrl.String
+		}
 	}
 	return s.user, nil
 }
@@ -53,7 +56,7 @@ func (uniqueErr) SQLState() string { return "23505" }
 
 var profileUser = sqlc.User{
 	ID: uuid.New(), Username: "cesar", Email: "cesar@junkbox.local", DisplayName: "César",
-	AvatarUrl: sql.NullString{String: "https://x.mx/a.png", Valid: true},
+	AvatarUrl: "https://x.mx/a.png",
 }
 
 func newProfileRouter(store *profileStore, cooldown time.Duration) http.Handler {
@@ -87,11 +90,11 @@ func TestPatchUsersMeDistingueAusenteYNull(t *testing.T) {
 		t.Error("display_name ausente no debe cambiar")
 	}
 	if !store.last.SetAvatarUrl || store.last.AvatarUrl.Valid {
-		t.Errorf("avatar_url null debe borrar la foto: %+v", store.last)
+		t.Errorf("avatar_url null debe pedir el robot por defecto: %+v", store.last)
 	}
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if body["username"] != "cesar_b" || body["display_name"] != "César" || body["avatar_url"] != nil || body["email"] != profileUser.Email {
+	if body["username"] != "cesar_b" || body["display_name"] != "César" || body["avatar_url"] != "https://api.dicebear.com/7.x/bottts/svg?seed=cesar_b" || body["email"] != profileUser.Email {
 		t.Errorf("respuesta inesperada: %v", body)
 	}
 }

@@ -257,7 +257,7 @@ func reviewFromRow(r sqlc.ListReviewsByTargetRow) domain.Review {
 			ID:          r.UserID,
 			Username:    r.AuthorUsername,
 			DisplayName: r.AuthorDisplayName,
-			AvatarURL:   stringPtr(r.AuthorAvatarUrl),
+			AvatarURL:   r.AuthorAvatarUrl,
 		},
 		CreatedAt: r.CreatedAt,
 		UpdatedAt: r.UpdatedAt,

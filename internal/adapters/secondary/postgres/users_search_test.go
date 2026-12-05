@@ -46,7 +46,7 @@ func TestSearchUsersContraPostgres(t *testing.T) {
 		}
 	})
 	for _, u := range all {
-		exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name) VALUES ($1, $2, $3, 'x', $4)`,
+		exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name, avatar_url) VALUES ($1, $2, $3, 'x', $4, 'https://x.mx/a.png')`,
 			u.id, u.username, u.username+"@example.invalid", u.display)
 	}
 	exec(t, db, `INSERT INTO follows (follower_id, followee_id) VALUES ($1, $2)`, viewer.id, prefix.id)

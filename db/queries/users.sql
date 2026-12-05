@@ -38,14 +38,19 @@ SET email_verified_at = COALESCE(email_verified_at, NOW())
 WHERE id = $1;
 
 -- UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
--- y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
--- con set_avatar_url. Un username distinto del actual exige que haya pasado
+-- y username NULL = no cambiar; avatar_url se cambia solo con set_avatar_url,
+-- y si además va NULL vuelve al robot por defecto (USER-03):
+-- default_avatar_base || el username resultante. Un username distinto del actual exige que haya pasado
 -- el cooldown desde el último cambio y renueva username_changed_at; si no ha
 -- pasado, no actualiza nada y no devuelve filas.
 -- name: UpdateUserProfile :one
 UPDATE users SET
     display_name = COALESCE(sqlc.narg(display_name), display_name),
-    avatar_url = CASE WHEN sqlc.arg(set_avatar_url)::bool THEN sqlc.narg(avatar_url) ELSE avatar_url END,
+    avatar_url = CASE
+        WHEN sqlc.arg(set_avatar_url)::bool
+            THEN COALESCE(sqlc.narg(avatar_url)::text, sqlc.arg(default_avatar_base)::text || COALESCE(sqlc.narg(username)::text, username))
+        ELSE avatar_url
+    END,
     username = COALESCE(sqlc.narg(username)::text, username),
     username_changed_at = CASE
         WHEN sqlc.narg(username)::text IS NOT NULL AND sqlc.narg(username)::text <> username THEN NOW()

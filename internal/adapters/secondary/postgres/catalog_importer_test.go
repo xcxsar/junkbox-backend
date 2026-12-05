@@ -89,7 +89,7 @@ func TestImportTraeLasCalificacionesExistentes(t *testing.T) {
 
 	// Un usuario la califica, y también a su álbum y a su artista; el
 	// trigger actualiza ratings_count y avg_rating de cada objetivo.
-	exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name) VALUES ($1, $2, $3, 'x', 'Prueba')`,
+	exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name, avatar_url) VALUES ($1, $2, $3, 'x', 'Prueba', 'https://x.mx/a.png')`,
 		userID, "test_s03_"+suffix, "test_s03_"+suffix+"@example.invalid")
 	exec(t, db, `INSERT INTO ratings (user_id, song_id, score) VALUES ($1, $2, 4.5)`, userID, songs[0].ID)
 	exec(t, db, `INSERT INTO ratings (user_id, album_id, score) SELECT $1, id, 4.0 FROM albums WHERE spotify_id = $2`, userID, album.SpotifyID)

@@ -78,7 +78,7 @@ type ReviewAuthor struct {
 	ID          uuid.UUID `json:"id"`
 	Username    string    `json:"username"`
 	DisplayName string    `json:"display_name"`
-	AvatarURL   *string   `json:"avatar_url"`
+	AvatarURL   string    `json:"avatar_url"`
 }
 
 // Review es una reseña. RatingScore es el voto actual del autor sobre el

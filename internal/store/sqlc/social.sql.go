@@ -50,15 +50,15 @@ type GetPublicProfileParams struct {
 }
 
 type GetPublicProfileRow struct {
-	ID             uuid.UUID      `json:"id"`
-	Username       string         `json:"username"`
-	DisplayName    string         `json:"display_name"`
-	AvatarUrl      sql.NullString `json:"avatar_url"`
-	CreatedAt      time.Time      `json:"created_at"`
-	FollowersCount int64          `json:"followers_count"`
-	FollowingCount int64          `json:"following_count"`
-	ReviewsCount   int64          `json:"reviews_count"`
-	FollowedByMe   bool           `json:"followed_by_me"`
+	ID             uuid.UUID `json:"id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	AvatarUrl      string    `json:"avatar_url"`
+	CreatedAt      time.Time `json:"created_at"`
+	FollowersCount int64     `json:"followers_count"`
+	FollowingCount int64     `json:"following_count"`
+	ReviewsCount   int64     `json:"reviews_count"`
+	FollowedByMe   bool      `json:"followed_by_me"`
 }
 
 // Seguidores y Me gusta (HOME-04).
@@ -134,12 +134,12 @@ type ListFollowersParams struct {
 }
 
 type ListFollowersRow struct {
-	ID           uuid.UUID      `json:"id"`
-	Username     string         `json:"username"`
-	DisplayName  string         `json:"display_name"`
-	AvatarUrl    sql.NullString `json:"avatar_url"`
-	FollowedAt   time.Time      `json:"followed_at"`
-	FollowedByMe bool           `json:"followed_by_me"`
+	ID           uuid.UUID `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"display_name"`
+	AvatarUrl    string    `json:"avatar_url"`
+	FollowedAt   time.Time `json:"followed_at"`
+	FollowedByMe bool      `json:"followed_by_me"`
 }
 
 // Las listas paginan con keyset sobre (created_at, id del otro usuario),
@@ -204,12 +204,12 @@ type ListFollowingParams struct {
 }
 
 type ListFollowingRow struct {
-	ID           uuid.UUID      `json:"id"`
-	Username     string         `json:"username"`
-	DisplayName  string         `json:"display_name"`
-	AvatarUrl    sql.NullString `json:"avatar_url"`
-	FollowedAt   time.Time      `json:"followed_at"`
-	FollowedByMe bool           `json:"followed_by_me"`
+	ID           uuid.UUID `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"display_name"`
+	AvatarUrl    string    `json:"avatar_url"`
+	FollowedAt   time.Time `json:"followed_at"`
+	FollowedByMe bool      `json:"followed_by_me"`
 }
 
 func (q *Queries) ListFollowing(ctx context.Context, arg ListFollowingParams) ([]ListFollowingRow, error) {
@@ -281,11 +281,11 @@ type SearchUsersParams struct {
 }
 
 type SearchUsersRow struct {
-	ID           uuid.UUID      `json:"id"`
-	Username     string         `json:"username"`
-	DisplayName  string         `json:"display_name"`
-	AvatarUrl    sql.NullString `json:"avatar_url"`
-	FollowedByMe bool           `json:"followed_by_me"`
+	ID           uuid.UUID `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"display_name"`
+	AvatarUrl    string    `json:"avatar_url"`
+	FollowedByMe bool      `json:"followed_by_me"`
 }
 
 // SearchUsers (SEARCH-04) busca por username y nombre visible sin tildes ni

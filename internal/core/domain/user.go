@@ -61,7 +61,7 @@ type UserProfile struct {
 	Username      string    `json:"username"`
 	Email         string    `json:"email"`
 	DisplayName   string    `json:"display_name"`
-	AvatarURL     *string   `json:"avatar_url"`
+	AvatarURL     string    `json:"avatar_url"`
 	EmailVerified bool      `json:"email_verified"`
 	CreatedAt     time.Time `json:"created_at"`
 }

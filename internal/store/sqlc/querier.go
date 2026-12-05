@@ -272,8 +272,9 @@ type Querier interface {
 	UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error
 	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error
 	// UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
-	// y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
-	// con set_avatar_url. Un username distinto del actual exige que haya pasado
+	// y username NULL = no cambiar; avatar_url se cambia solo con set_avatar_url,
+	// y si además va NULL vuelve al robot por defecto (USER-03):
+	// default_avatar_base || el username resultante. Un username distinto del actual exige que haya pasado
 	// el cooldown desde el último cambio y renueva username_changed_at; si no ha
 	// pasado, no actualiza nada y no devuelve filas.
 	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error)

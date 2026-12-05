@@ -262,16 +262,16 @@ type SongMetadatum struct {
 }
 
 type User struct {
-	ID                uuid.UUID      `json:"id"`
-	Username          string         `json:"username"`
-	Email             string         `json:"email"`
-	HashedPassword    string         `json:"hashed_password"`
-	DisplayName       string         `json:"display_name"`
-	AvatarUrl         sql.NullString `json:"avatar_url"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
-	EmailVerifiedAt   sql.NullTime   `json:"email_verified_at"`
-	UsernameChangedAt sql.NullTime   `json:"username_changed_at"`
+	ID                uuid.UUID    `json:"id"`
+	Username          string       `json:"username"`
+	Email             string       `json:"email"`
+	HashedPassword    string       `json:"hashed_password"`
+	DisplayName       string       `json:"display_name"`
+	AvatarUrl         string       `json:"avatar_url"`
+	CreatedAt         time.Time    `json:"created_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
+	EmailVerifiedAt   sql.NullTime `json:"email_verified_at"`
+	UsernameChangedAt sql.NullTime `json:"username_changed_at"`
 }
 
 type UserAccessRevocation struct {

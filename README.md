@@ -407,7 +407,7 @@ Crea una nueva cuenta de usuario en la plataforma. Emite un par inicial de token
 - `password` (string, obligatorio): Contraseña de mínimo 8 caracteres que incluya letras, números y caracteres especiales (máximo 72 bytes).
 - `terms_accepted` (boolean, obligatorio): debe ser `true`. Si falta o es `false`, responde `400`. Al registrarse se guarda la aceptación de los Términos y la Política de Privacidad con la versión `TERMS_VERSION`.
 - `display_name` (string, obligatorio): Nombre visible, de 1 a 100 caracteres. Se recortan los espacios de los extremos; si falta, es `null`, está vacío o es solo espacios, responde `400`. Puede repetirse entre usuarios.
-- `avatar_url` (string, opcional): Enlace `http(s)` a imagen de perfil.
+- `avatar_url` (string, opcional): Enlace `http(s)` a imagen de perfil. Si falta o está vacío, se guarda el robot por defecto: `https://api.dicebear.com/7.x/bottts/svg?seed=<username>` (USER-03). `avatar_url` nunca es `null` en las respuestas.
 
 ```bash
 curl -i -X POST http://localhost:8080/api/v1/auth/register \
@@ -1395,7 +1395,7 @@ curl -i "http://localhost:8080/api/v1/users/search?q=beltran" \
       "id": "b1000000-0000-0000-0000-000000000001",
       "username": "cesar_beltran",
       "display_name": "César David Beltrán Loredo",
-      "avatar_url": null,
+      "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
       "followed_by_me": false
     }
   ]
@@ -1412,7 +1412,7 @@ Cambia el nombre visible, el username o la foto del usuario autenticado. Solo se
 **Cuerpo de la petición (JSON, todos opcionales):**
 - `display_name` (string): de 1 a 100 caracteres, con las mismas reglas que el registro. No se puede borrar: `null`, `""` o solo espacios responden `400`.
 - `username` (string): mismas reglas que el registro (incluidos los reservados). `null` responde `400`. Un username ocupado responde `409`. Solo se puede cambiar una vez cada `USERNAME_CHANGE_COOLDOWN` (30 días por defecto); antes responde `429` con la fecha en el mensaje y la cabecera `Retry-After` (segundos). Enviar el username actual no cuenta como cambio. El primer cambio siempre se permite.
-- `avatar_url` (string o `null`): URL `http(s)`, como en el registro. `null` o `""` borran la foto.
+- `avatar_url` (string o `null`): URL `http(s)`, como en el registro. `null` o `""` quitan la foto y **vuelven al robot por defecto** (USER-03), con el username resultante: si en la misma petición cambia el username, se usa el nuevo. Cambiar solo el username no toca el avatar guardado.
 
 ```bash
 curl -i -X PATCH http://localhost:8080/api/v1/users/me \
@@ -1428,7 +1428,7 @@ curl -i -X PATCH http://localhost:8080/api/v1/users/me \
   "username": "cesar_b",
   "email": "cesar@junkbox.local",
   "display_name": "César B.",
-  "avatar_url": null,
+  "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar_b",
   "email_verified": true,
   "created_at": "2026-10-27T00:00:00Z"
 }

@@ -200,10 +200,10 @@ type ListPopularUsersParams struct {
 }
 
 type ListPopularUsersRow struct {
-	ID          uuid.UUID      `json:"id"`
-	Username    string         `json:"username"`
-	DisplayName string         `json:"display_name"`
-	AvatarUrl   sql.NullString `json:"avatar_url"`
+	ID          uuid.UUID `json:"id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	AvatarUrl   string    `json:"avatar_url"`
 }
 
 // ListPopularUsers completa la lista: los usuarios con más seguidores
@@ -267,7 +267,7 @@ type ListSuggestionsForUserRow struct {
 	ComputedAt      time.Time       `json:"computed_at"`
 	Username        string          `json:"username"`
 	DisplayName     string          `json:"display_name"`
-	AvatarUrl       sql.NullString  `json:"avatar_url"`
+	AvatarUrl       string          `json:"avatar_url"`
 }
 
 // --- Lectura (GET /users/suggestions) ---

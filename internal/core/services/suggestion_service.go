@@ -68,7 +68,7 @@ func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID,
 		}
 		exclude = append(exclude, r.SuggestedID)
 		page.Users = append(page.Users, domain.UserSuggestion{
-			ReviewAuthor: domain.ReviewAuthor{ID: r.SuggestedID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: stringPtr(r.AvatarUrl)},
+			ReviewAuthor: domain.ReviewAuthor{ID: r.SuggestedID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: r.AvatarUrl},
 			Reason:       personalizedReason(r, artists),
 		})
 	}
@@ -80,7 +80,7 @@ func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID,
 		}
 		for _, r := range popular {
 			page.Users = append(page.Users, domain.UserSuggestion{
-				ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: stringPtr(r.AvatarUrl)},
+				ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: r.AvatarUrl},
 				Reason:       domain.SuggestionReason{Type: domain.SuggestionPopular, Text: "Popular en JunkBox", Artists: []domain.SuggestionArtist{}},
 			})
 		}

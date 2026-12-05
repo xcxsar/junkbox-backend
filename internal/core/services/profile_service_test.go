@@ -61,7 +61,12 @@ func (f *fakeProfileStore) UpdateUserProfile(_ context.Context, arg sqlc.UpdateU
 		u.DisplayName = arg.DisplayName.String
 	}
 	if arg.SetAvatarUrl {
-		u.AvatarUrl = arg.AvatarUrl
+		// Como el COALESCE de la consulta: NULL vuelve al robot del
+		// username resultante.
+		u.AvatarUrl = arg.DefaultAvatarBase + u.Username
+		if arg.AvatarUrl.Valid {
+			u.AvatarUrl = arg.AvatarUrl.String
+		}
 	}
 	f.users[u.ID] = u
 	return u, nil
@@ -92,14 +97,36 @@ func TestProfileUpdateAvatar(t *testing.T) {
 	svc, store := newProfileEnv(0)
 	const url = "https://api.dicebear.com/7.x/bottts/svg?seed=nuevo"
 	profile, err := svc.Update(context.Background(), seedUser.ID, ProfileUpdate{SetAvatarURL: true, AvatarURL: ptr(url)})
-	if err != nil || profile.AvatarURL == nil || *profile.AvatarURL != url {
+	if err != nil || profile.AvatarURL != url {
 		t.Fatalf("avatar no aplicado: %+v, %v", profile, err)
 	}
+	// USER-03: quitar la foto vuelve al robot por defecto.
+	const robot = "https://api.dicebear.com/7.x/bottts/svg?seed=cesar_beltran"
 	for name, avatar := range map[string]*string{"null": nil, "vacío": ptr("  ")} {
 		profile, err = svc.Update(context.Background(), seedUser.ID, ProfileUpdate{SetAvatarURL: true, AvatarURL: avatar})
-		if err != nil || profile.AvatarURL != nil || store.users[seedUser.ID].AvatarUrl.Valid {
-			t.Fatalf("%s debe borrar la foto: %+v, %v", name, profile, err)
+		if err != nil || profile.AvatarURL != robot || store.users[seedUser.ID].AvatarUrl != robot {
+			t.Fatalf("%s debe volver al robot: %+v, %v", name, profile, err)
 		}
+	}
+}
+
+// TestProfileUpdateAvatarPorDefectoConUsernameNuevo: si en el mismo cambio
+// se pide otro username, el robot usa el nuevo.
+func TestProfileUpdateAvatarPorDefectoConUsernameNuevo(t *testing.T) {
+	svc, _ := newProfileEnv(0)
+	profile, err := svc.Update(context.Background(), seedUser.ID, ProfileUpdate{Username: ptr("cesar_nuevo"), SetAvatarURL: true})
+	if err != nil || profile.AvatarURL != "https://api.dicebear.com/7.x/bottts/svg?seed=cesar_nuevo" {
+		t.Fatalf("avatar_url = %q, %v", profile.AvatarURL, err)
+	}
+}
+
+// TestProfileUpdateUsernameConservaElRobot: cambiar el username no toca el
+// avatar guardado.
+func TestProfileUpdateUsernameConservaElRobot(t *testing.T) {
+	svc, _ := newProfileEnv(0)
+	profile, err := svc.Update(context.Background(), seedUser.ID, ProfileUpdate{Username: ptr("cesar_nuevo")})
+	if err != nil || profile.AvatarURL != seedUser.AvatarUrl {
+		t.Fatalf("el avatar debe conservarse: %q, %v", profile.AvatarURL, err)
 	}
 }
 

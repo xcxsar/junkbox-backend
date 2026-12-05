@@ -28,7 +28,7 @@ func newProfileTestUser(t *testing.T, db *sql.DB) sqlc.User {
 	t.Helper()
 	id := uuid.New()
 	username := "u01" + strings.ReplaceAll(id.String()[:8], "-", "")
-	exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name) VALUES ($1, $2, $3, 'x', 'Prueba')`,
+	exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name, avatar_url) VALUES ($1, $2, $3, 'x', 'Prueba', 'https://x.mx/a.png')`,
 		id, username, username+"@example.invalid")
 	t.Cleanup(func() { exec(t, db, `DELETE FROM users WHERE id = $1`, id) })
 	u, err := sqlc.New(db).GetUserByID(context.Background(), id)
@@ -79,19 +79,34 @@ func TestUpdateUserProfileContraPostgres(t *testing.T) {
 		t.Fatalf("username ocupado: esperaba 23505, obtuve %v", err)
 	}
 
-	// avatar_url: se pone y se borra solo con set_avatar_url.
-	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, SetAvatarUrl: true, AvatarUrl: sql.NullString{String: "https://x.mx/a.png", Valid: true}})
-	if err != nil || got.AvatarUrl.String != "https://x.mx/a.png" {
+	// avatar_url: se pone solo con set_avatar_url; NULL vuelve al robot del
+	// username resultante (USER-03), también si cambia en el mismo UPDATE.
+	const base = "https://api.dicebear.com/7.x/bottts/svg?seed="
+	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, SetAvatarUrl: true, AvatarUrl: sql.NullString{String: "https://x.mx/a.png", Valid: true}, DefaultAvatarBase: base})
+	if err != nil || got.AvatarUrl != "https://x.mx/a.png" {
 		t.Fatalf("poner avatar: %+v, %v", got, err)
 	}
-	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, SetAvatarUrl: true})
-	if err != nil || got.AvatarUrl.Valid {
-		t.Fatalf("borrar avatar: %+v, %v", got, err)
+	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, SetAvatarUrl: true, DefaultAvatarBase: base})
+	if err != nil || got.AvatarUrl != base+first {
+		t.Fatalf("quitar avatar debe volver al robot: %+v, %v", got, err)
+	}
+	second := u.Username + "c"
+	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, Username: sql.NullString{String: second, Valid: true}, SetAvatarUrl: true, DefaultAvatarBase: base})
+	if err != nil || got.AvatarUrl != base+second {
+		t.Fatalf("el robot debe usar el username nuevo: %+v, %v", got, err)
+	}
+	got, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: u.ID, Username: sql.NullString{String: first, Valid: true}, DefaultAvatarBase: base})
+	if err != nil || got.AvatarUrl != base+second {
+		t.Fatalf("cambiar el username no debe tocar el avatar: %+v, %v", got, err)
 	}
 
 	// La BD rechaza un nombre vacío aunque se salte la validación.
 	if _, err := db.ExecContext(ctx, `UPDATE users SET display_name = '  ' WHERE id = $1`, u.ID); err == nil {
 		t.Fatal("el CHECK debe rechazar un display_name en blanco")
+	}
+	// USER-03: tampoco admite una cuenta sin avatar.
+	if _, err := db.ExecContext(ctx, `UPDATE users SET avatar_url = NULL WHERE id = $1`, u.ID); err == nil {
+		t.Fatal("avatar_url debe ser NOT NULL")
 	}
 }
 

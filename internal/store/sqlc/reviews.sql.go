@@ -123,7 +123,7 @@ type GetReviewByIDRow struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 	AuthorUsername    string         `json:"author_username"`
 	AuthorDisplayName string         `json:"author_display_name"`
-	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
+	AuthorAvatarUrl   string         `json:"author_avatar_url"`
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
@@ -212,7 +212,7 @@ type ListReviewsByTargetRow struct {
 	UpdatedAt         time.Time      `json:"updated_at"`
 	AuthorUsername    string         `json:"author_username"`
 	AuthorDisplayName string         `json:"author_display_name"`
-	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
+	AuthorAvatarUrl   string         `json:"author_avatar_url"`
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`

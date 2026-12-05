@@ -240,6 +240,7 @@ var seedUser = sqlc.User{
 	Email:          "cesar@junkbox.local",
 	HashedPassword: "hash:Password123!",
 	DisplayName:    "César",
+	AvatarUrl:      "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
 	CreatedAt:      time.Now(),
 }
 
@@ -336,16 +337,30 @@ func TestRegisterSinAceptarTerminos(t *testing.T) {
 	}
 }
 
-func TestRegisterAvatarVacio(t *testing.T) {
-	env := newEnv()
-	in := validRegister()
-	in.AvatarURL = ""
-	_, profile, err := env.svc.Register(context.Background(), in)
-	if err != nil {
-		t.Fatalf("Register: %v", err)
+// TestRegisterAvatarPorDefecto (USER-03): sin avatar_url, o en blanco, se
+// guarda el robot de DiceBear con el username (ya normalizado) como semilla.
+func TestRegisterAvatarPorDefecto(t *testing.T) {
+	for name, avatar := range map[string]string{"ausente": "", "en blanco": "   "} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv()
+			in := validRegister()
+			in.AvatarURL = avatar
+			_, profile, err := env.svc.Register(context.Background(), in)
+			if err != nil {
+				t.Fatalf("Register: %v", err)
+			}
+			const want = "https://api.dicebear.com/7.x/bottts/svg?seed=melomano_pro"
+			if profile.AvatarURL != want || env.users.users[profile.ID].AvatarUrl != want {
+				t.Errorf("avatar_url = %q, esperaba %q", profile.AvatarURL, want)
+			}
+		})
 	}
-	if profile.AvatarURL != nil {
-		t.Errorf("avatar_url vacío debe quedar null: %+v", profile)
+}
+
+func TestRegisterAvatarPropio(t *testing.T) {
+	_, profile, err := newEnv().svc.Register(context.Background(), validRegister())
+	if err != nil || profile.AvatarURL != validRegister().AvatarURL {
+		t.Fatalf("debe respetarse el avatar enviado: %+v, %v", profile, err)
 	}
 }
 
@@ -671,7 +686,7 @@ func TestMe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Me: %v", err)
 	}
-	if profile.Username != "cesar_beltran" || profile.DisplayName != "César" || profile.AvatarURL != nil {
+	if profile.Username != "cesar_beltran" || profile.DisplayName != "César" || profile.AvatarURL != seedUser.AvatarUrl {
 		t.Errorf("Me inesperado: %+v", profile)
 	}
 }
