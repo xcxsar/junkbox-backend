@@ -52,7 +52,7 @@ type GetPublicProfileParams struct {
 type GetPublicProfileRow struct {
 	ID             uuid.UUID      `json:"id"`
 	Username       string         `json:"username"`
-	DisplayName    sql.NullString `json:"display_name"`
+	DisplayName    string         `json:"display_name"`
 	AvatarUrl      sql.NullString `json:"avatar_url"`
 	CreatedAt      time.Time      `json:"created_at"`
 	FollowersCount int64          `json:"followers_count"`
@@ -136,7 +136,7 @@ type ListFollowersParams struct {
 type ListFollowersRow struct {
 	ID           uuid.UUID      `json:"id"`
 	Username     string         `json:"username"`
-	DisplayName  sql.NullString `json:"display_name"`
+	DisplayName  string         `json:"display_name"`
 	AvatarUrl    sql.NullString `json:"avatar_url"`
 	FollowedAt   time.Time      `json:"followed_at"`
 	FollowedByMe bool           `json:"followed_by_me"`
@@ -206,7 +206,7 @@ type ListFollowingParams struct {
 type ListFollowingRow struct {
 	ID           uuid.UUID      `json:"id"`
 	Username     string         `json:"username"`
-	DisplayName  sql.NullString `json:"display_name"`
+	DisplayName  string         `json:"display_name"`
 	AvatarUrl    sql.NullString `json:"avatar_url"`
 	FollowedAt   time.Time      `json:"followed_at"`
 	FollowedByMe bool           `json:"followed_by_me"`
@@ -283,7 +283,7 @@ type SearchUsersParams struct {
 type SearchUsersRow struct {
 	ID           uuid.UUID      `json:"id"`
 	Username     string         `json:"username"`
-	DisplayName  sql.NullString `json:"display_name"`
+	DisplayName  string         `json:"display_name"`
 	AvatarUrl    sql.NullString `json:"avatar_url"`
 	FollowedByMe bool           `json:"followed_by_me"`
 }

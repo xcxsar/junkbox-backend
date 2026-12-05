@@ -28,6 +28,9 @@ type fakeAccountTx struct {
 	tokens map[string]*storedEmailToken // por hash
 	outbox []domain.Email
 	resets int // llamadas a ResetPassword que cambiaron la contraseña
+	// sessionsClosed cuenta las confirmaciones de cambio de correo que
+	// cerraron todas las sesiones.
+	sessionsClosed int
 }
 
 func newFakeAccountTx(users *fakeUserStore) *fakeAccountTx {
@@ -80,6 +83,37 @@ func (f *fakeAccountTx) VerifyEmail(_ context.Context, hash string) error {
 	u := f.users.users[userID]
 	u.EmailVerifiedAt = sql.NullTime{Time: time.Now(), Valid: true}
 	f.users.users[userID] = u
+	return nil
+}
+
+// ConfirmEmailChange imita a postgres.AccountTx: aplica el correo nuevo, lo
+// marca verificado, invalida los enlaces de recuperación y verificación y
+// encola el aviso al correo anterior.
+func (f *fakeAccountTx) ConfirmEmailChange(_ context.Context, hash string, notify func(sqlc.User, string) (domain.Email, error)) error {
+	userID, err := f.consume(hash, domain.PurposeEmailChange)
+	if err != nil {
+		return err
+	}
+	newEmail := f.tokens[hash].NewEmail
+	if _, err := f.users.GetUserByEmail(context.Background(), newEmail); err == nil {
+		return domain.ErrEmailTaken
+	}
+	before := f.users.users[userID]
+	after := before
+	after.Email = newEmail
+	after.EmailVerifiedAt = sql.NullTime{Time: time.Now(), Valid: true}
+	f.users.users[userID] = after
+	for _, t := range f.tokens {
+		if t.UserID == userID && (t.Purpose == domain.PurposePasswordReset || t.Purpose == domain.PurposeEmailVerification) {
+			t.used = true
+		}
+	}
+	f.sessionsClosed++
+	email, err := notify(before, newEmail)
+	if err != nil {
+		return err
+	}
+	f.outbox = append(f.outbox, email)
 	return nil
 }
 
@@ -371,6 +405,124 @@ func TestHumanDuration(t *testing.T) {
 	} {
 		if got := humanDuration(d); got != want {
 			t.Errorf("humanDuration(%v) = %q, esperaba %q", d, got, want)
+		}
+	}
+}
+
+// --- cambio de correo (USER-01) ---
+
+const newAddress = "nuevo@junkbox.mx"
+
+func (e *accountEnv) requestChange(t *testing.T) string {
+	t.Helper()
+	if err := e.svc.RequestEmailChange(context.Background(), testClaims(), " Nuevo@Junkbox.MX ", "Password123!"); err != nil {
+		t.Fatalf("RequestEmailChange: %v", err)
+	}
+	mail := e.tx.outbox[len(e.tx.outbox)-1]
+	if mail.To != newAddress {
+		t.Fatalf("el enlace debe ir al correo nuevo, fue a %q", mail.To)
+	}
+	return tokenFromLink(t, mail, confirmEmailPath)
+}
+
+func TestRequestEmailChangeNoCambiaHastaConfirmar(t *testing.T) {
+	env := newAccountEnv()
+	env.requestChange(t)
+	if got := env.users.users[seedUser.ID].Email; got != seedUser.Email {
+		t.Fatalf("el correo no debe cambiar antes de confirmar: %q", got)
+	}
+}
+
+func TestRequestEmailChangeErrores(t *testing.T) {
+	cases := map[string]struct {
+		email, password string
+		check           func(error) bool
+	}{
+		"email inválido":            {"no-es-email", "Password123!", func(err error) bool { var v *domain.ValidationError; return errors.As(err, &v) }},
+		"contraseña incorrecta":     {newAddress, "Otra123!", func(err error) bool { return errors.Is(err, domain.ErrInvalidCredentials) }},
+		"mismo correo":              {seedUser.Email, "Password123!", func(err error) bool { var v *domain.ValidationError; return errors.As(err, &v) }},
+		"correo de otra cuenta":     {"otro@junkbox.local", "Password123!", func(err error) bool { return errors.Is(err, domain.ErrEmailTaken) }},
+		"ocupado y contraseña mala": {"otro@junkbox.local", "Otra123!", func(err error) bool { return errors.Is(err, domain.ErrInvalidCredentials) }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newAccountEnv()
+			env.users.users[uuid.New()] = sqlc.User{Email: "otro@junkbox.local", Username: "otro"}
+			err := env.svc.RequestEmailChange(context.Background(), testClaims(), tc.email, tc.password)
+			if !tc.check(err) {
+				t.Fatalf("error inesperado: %v", err)
+			}
+			if len(env.tx.outbox) != 0 {
+				t.Error("no debe enviarse ningún correo")
+			}
+		})
+	}
+}
+
+func TestRequestEmailChangeLimitePorHora(t *testing.T) {
+	env := newAccountEnv()
+	for range maxEmailTokensPerHour {
+		env.requestChange(t)
+	}
+	err := env.svc.RequestEmailChange(context.Background(), testClaims(), newAddress, "Password123!")
+	var rl *domain.RateLimitError
+	if !errors.As(err, &rl) || !rl.RetryAt.After(time.Now()) {
+		t.Fatalf("esperaba RateLimitError, obtuve %v", err)
+	}
+}
+
+func TestConfirmEmailChange(t *testing.T) {
+	env := newAccountEnv()
+	reset := env.forgot(t)
+	token := env.requestChange(t)
+
+	if err := env.svc.ConfirmEmailChange(context.Background(), token); err != nil {
+		t.Fatalf("ConfirmEmailChange: %v", err)
+	}
+	u := env.users.users[seedUser.ID]
+	if u.Email != newAddress || !u.EmailVerifiedAt.Valid {
+		t.Errorf("correo no aplicado o sin verificar: %+v", u)
+	}
+	if env.tx.sessionsClosed != 1 {
+		t.Error("deben cerrarse todas las sesiones")
+	}
+	notice := env.tx.outbox[len(env.tx.outbox)-1]
+	if notice.To != seedUser.Email || !strings.Contains(notice.Text, "n****@junkbox.mx") || strings.Contains(notice.Text, newAddress) {
+		t.Errorf("el aviso debe ir al correo anterior con el nuevo enmascarado: %+v", notice)
+	}
+	if err := env.svc.ResetPassword(context.Background(), reset, "NuevaClave9$"); !errors.Is(err, domain.ErrInvalidEmailToken) {
+		t.Errorf("el enlace de recuperación anterior debe quedar invalidado: %v", err)
+	}
+	if err := env.svc.ConfirmEmailChange(context.Background(), token); !errors.Is(err, domain.ErrInvalidEmailToken) {
+		t.Errorf("el token es de un solo uso: %v", err)
+	}
+}
+
+func TestConfirmEmailChangeTokenDeOtroProposito(t *testing.T) {
+	env := newAccountEnv()
+	reset := env.forgot(t)
+	if err := env.svc.ConfirmEmailChange(context.Background(), reset); !errors.Is(err, domain.ErrInvalidEmailToken) {
+		t.Fatalf("un token de recuperación no sirve para cambiar el correo: %v", err)
+	}
+}
+
+func TestConfirmEmailChangeCorreoOcupadoEntretanto(t *testing.T) {
+	env := newAccountEnv()
+	token := env.requestChange(t)
+	env.users.users[uuid.New()] = sqlc.User{Email: newAddress, Username: "rapido"}
+	if err := env.svc.ConfirmEmailChange(context.Background(), token); !errors.Is(err, domain.ErrEmailTaken) {
+		t.Fatalf("esperaba ErrEmailTaken, obtuve %v", err)
+	}
+}
+
+func TestMaskEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"nuevo@junkbox.mx": "n****@junkbox.mx",
+		"ab@x.mx":          "a***@x.mx",
+		"ñandu@x.mx":       "ñ****@x.mx",
+	} {
+		if got := maskEmail(in); got != want {
+			t.Errorf("maskEmail(%q) = %q, esperaba %q", in, got, want)
 		}
 	}
 }

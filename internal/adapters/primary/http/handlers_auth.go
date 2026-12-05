@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/dto"
 	"github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/middleware"
@@ -46,8 +49,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &req); err != nil {
 		return
 	}
-	if req.Username == "" || req.Email == "" || req.Password == "" {
-		writeError(w, http.StatusBadRequest, "username, email y password son requeridos")
+	if req.Username == "" || req.Email == "" || req.Password == "" || req.DisplayName == "" {
+		writeError(w, http.StatusBadRequest, "username, email, password y display_name son requeridos")
 		return
 	}
 
@@ -161,10 +164,17 @@ func authResponse(pair *domain.TokenPair, profile *domain.UserProfile) dto.AuthR
 
 // writeServiceError traduce los errores de dominio a códigos HTTP.
 func writeServiceError(w http.ResponseWriter, err error) {
-	var validation *domain.ValidationError
+	var (
+		validation *domain.ValidationError
+		rateLimit  *domain.RateLimitError
+	)
 	switch {
 	case errors.As(err, &validation):
 		writeError(w, http.StatusBadRequest, validation.Msg)
+	case errors.As(err, &rateLimit):
+		secs := int(math.Ceil(time.Until(rateLimit.RetryAt).Seconds()))
+		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+		writeError(w, http.StatusTooManyRequests, rateLimit.Msg)
 	case errors.Is(err, domain.ErrInvalidCredentials):
 		writeError(w, http.StatusUnauthorized, "credenciales inválidas")
 	case errors.Is(err, domain.ErrRefreshReuse):
@@ -176,6 +186,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "token inválido o expirado")
 	case errors.Is(err, domain.ErrUserAlreadyExists):
 		writeError(w, http.StatusConflict, "el email o el username ya están registrados")
+	case errors.Is(err, domain.ErrUsernameTaken):
+		writeError(w, http.StatusConflict, "el username ya está registrado")
+	case errors.Is(err, domain.ErrEmailTaken):
+		writeError(w, http.StatusConflict, "el email ya está registrado")
 	case errors.Is(err, domain.ErrReviewAlreadyExists):
 		writeError(w, http.StatusConflict, "ya publicaste una reseña para este objetivo; edítala con PUT")
 	case errors.Is(err, domain.ErrForbidden):

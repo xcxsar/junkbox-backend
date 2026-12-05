@@ -172,3 +172,25 @@ func TestSuggestionsRefreshInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestUsernameChangeCooldown(t *testing.T) {
+	setRequired(t)
+	t.Setenv("USERNAME_CHANGE_COOLDOWN", "")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.UsernameChangeCooldown != 30*24*time.Hour {
+		t.Errorf("USERNAME_CHANGE_COOLDOWN default = %s", cfg.UsernameChangeCooldown)
+	}
+	t.Setenv("USERNAME_CHANGE_COOLDOWN", "0")
+	if cfg, err := Load(""); err != nil || cfg.UsernameChangeCooldown != 0 {
+		t.Errorf("USERNAME_CHANGE_COOLDOWN=0 debe desactivar el límite: %v, %v", cfg, err)
+	}
+	for _, v := range []string{"-1h", "nada"} {
+		t.Setenv("USERNAME_CHANGE_COOLDOWN", v)
+		if _, err := Load(""); err == nil {
+			t.Errorf("esperaba error para USERNAME_CHANGE_COOLDOWN=%q", v)
+		}
+	}
+}

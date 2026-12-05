@@ -7,17 +7,17 @@ INSERT INTO users (
 RETURNING id, username, email, display_name, avatar_url, created_at, updated_at, email_verified_at;
 
 -- name: GetUserByEmail :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE email = $1;
 
 -- name: GetUserByUsername :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE username = $1;
 
 -- name: GetUserByID :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE id = $1;
 
@@ -35,4 +35,30 @@ WHERE id = $1;
 -- name: MarkEmailVerified :exec
 UPDATE users
 SET email_verified_at = COALESCE(email_verified_at, NOW())
+WHERE id = $1;
+
+-- UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
+-- y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
+-- con set_avatar_url. Un username distinto del actual exige que haya pasado
+-- el cooldown desde el último cambio y renueva username_changed_at; si no ha
+-- pasado, no actualiza nada y no devuelve filas.
+-- name: UpdateUserProfile :one
+UPDATE users SET
+    display_name = COALESCE(sqlc.narg(display_name), display_name),
+    avatar_url = CASE WHEN sqlc.arg(set_avatar_url)::bool THEN sqlc.narg(avatar_url) ELSE avatar_url END,
+    username = COALESCE(sqlc.narg(username)::text, username),
+    username_changed_at = CASE
+        WHEN sqlc.narg(username)::text IS NOT NULL AND sqlc.narg(username)::text <> username THEN NOW()
+        ELSE username_changed_at
+    END
+WHERE id = sqlc.arg(id)
+  AND (sqlc.narg(username)::text IS NULL
+       OR sqlc.narg(username)::text = username
+       OR username_changed_at IS NULL
+       OR username_changed_at <= NOW() - make_interval(secs => sqlc.arg(cooldown_seconds)::float8))
+RETURNING id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at;
+
+-- name: UpdateUserEmail :exec
+UPDATE users
+SET email = $2
 WHERE id = $1;

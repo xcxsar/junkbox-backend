@@ -58,7 +58,7 @@ func (s *SocialService) SearchUsers(ctx context.Context, viewerID uuid.UUID, que
 	out := &domain.UserSearchResult{Query: query, Count: len(rows), Results: make([]domain.UserSearchEntry, len(rows))}
 	for i, r := range rows {
 		out.Results[i] = domain.UserSearchEntry{
-			ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: stringPtr(r.DisplayName), AvatarURL: stringPtr(r.AvatarUrl)},
+			ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: stringPtr(r.AvatarUrl)},
 			FollowedByMe: r.FollowedByMe,
 		}
 	}
@@ -83,7 +83,7 @@ func (s *SocialService) Profile(ctx context.Context, viewerID uuid.UUID, user st
 	return &domain.PublicProfile{
 		ID:             r.ID,
 		Username:       r.Username,
-		DisplayName:    stringPtr(r.DisplayName),
+		DisplayName:    r.DisplayName,
 		AvatarURL:      stringPtr(r.AvatarUrl),
 		CreatedAt:      r.CreatedAt,
 		FollowersCount: r.FollowersCount,
@@ -185,7 +185,7 @@ func (s *SocialService) follows(ctx context.Context, viewerID uuid.UUID, user, r
 	}
 	for _, r := range rows {
 		page.Users = append(page.Users, domain.FollowEntry{
-			ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: stringPtr(r.DisplayName), AvatarURL: stringPtr(r.AvatarUrl)},
+			ReviewAuthor: domain.ReviewAuthor{ID: r.ID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: stringPtr(r.AvatarUrl)},
 			FollowedAt:   r.FollowedAt,
 			FollowedByMe: r.FollowedByMe,
 		})

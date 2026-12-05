@@ -239,7 +239,7 @@ var seedUser = sqlc.User{
 	Username:       "cesar_beltran",
 	Email:          "cesar@junkbox.local",
 	HashedPassword: "hash:Password123!",
-	DisplayName:    sql.NullString{String: "César", Valid: true},
+	DisplayName:    "César",
 	CreatedAt:      time.Now(),
 }
 
@@ -307,7 +307,7 @@ func TestRegisterOK(t *testing.T) {
 	if profile.Username != "melomano_pro" || profile.Email != "melomano@junkbox.local" {
 		t.Errorf("username/email deben normalizarse a minúsculas: %+v", profile)
 	}
-	if profile.DisplayName == nil || *profile.DisplayName != "Crítico Musical" {
+	if profile.DisplayName != "Crítico Musical" {
 		t.Errorf("display_name inesperado: %v", profile.DisplayName)
 	}
 	stored, _ := env.users.GetUserByID(context.Background(), profile.ID)
@@ -336,16 +336,29 @@ func TestRegisterSinAceptarTerminos(t *testing.T) {
 	}
 }
 
-func TestRegisterOpcionalesVacios(t *testing.T) {
+func TestRegisterAvatarVacio(t *testing.T) {
 	env := newEnv()
 	in := validRegister()
-	in.DisplayName, in.AvatarURL = "", ""
+	in.AvatarURL = ""
 	_, profile, err := env.svc.Register(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	if profile.DisplayName != nil || profile.AvatarURL != nil {
-		t.Errorf("display_name y avatar_url vacíos deben quedar null: %+v", profile)
+	if profile.AvatarURL != nil {
+		t.Errorf("avatar_url vacío debe quedar null: %+v", profile)
+	}
+}
+
+func TestRegisterRecortaDisplayName(t *testing.T) {
+	env := newEnv()
+	in := validRegister()
+	in.DisplayName = "  Crítico Musical  "
+	_, profile, err := env.svc.Register(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if profile.DisplayName != "Crítico Musical" {
+		t.Errorf("display_name debe recortarse: %q", profile.DisplayName)
 	}
 }
 
@@ -397,6 +410,11 @@ func TestRegisterValidaciones(t *testing.T) {
 		"password sin especiales":         func(in *RegisterInput) { in.Password = "Password123" },
 		"password 8 bytes y 5 caracteres": func(in *RegisterInput) { in.Password = "ñññ1!" },
 		"avatar no http":                  func(in *RegisterInput) { in.AvatarURL = "javascript:alert(1)" },
+		"display_name vacío":              func(in *RegisterInput) { in.DisplayName = "" },
+		"display_name solo espacios":      func(in *RegisterInput) { in.DisplayName = "   " },
+		"display_name > 100 caracteres":   func(in *RegisterInput) { in.DisplayName = strings.Repeat("ñ", 101) },
+		"username reservado search":       func(in *RegisterInput) { in.Username = "search" },
+		"username reservado suggestions":  func(in *RegisterInput) { in.Username = "Suggestions" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -653,7 +671,7 @@ func TestMe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Me: %v", err)
 	}
-	if profile.Username != "cesar_beltran" || profile.DisplayName == nil || profile.AvatarURL != nil {
+	if profile.Username != "cesar_beltran" || profile.DisplayName != "César" || profile.AvatarURL != nil {
 		t.Errorf("Me inesperado: %+v", profile)
 	}
 }

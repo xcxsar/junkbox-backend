@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 
@@ -35,7 +34,7 @@ func TestSearchUsersContraPostgres(t *testing.T) {
 	var (
 		viewer     = mk(base+"_yo", "Quien busca")
 		exact      = mk(base, "Exacto")
-		prefix     = mk(base+"_dos", "")
+		prefix     = mk(base+"_dos", "Segundo")
 		wordPrefix = mk("w"+tag(), "Ana "+base+"ez")
 		accented   = mk("a"+accTag, "Lúcia Peñalver "+accTag)
 		typo       = mk("m"+typoTag, "Montserrat "+typoTag)
@@ -47,7 +46,7 @@ func TestSearchUsersContraPostgres(t *testing.T) {
 		}
 	})
 	for _, u := range all {
-		exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name) VALUES ($1, $2, $3, 'x', NULLIF($4, ''))`,
+		exec(t, db, `INSERT INTO users (id, username, email, hashed_password, display_name) VALUES ($1, $2, $3, 'x', $4)`,
 			u.id, u.username, u.username+"@example.invalid", u.display)
 	}
 	exec(t, db, `INSERT INTO follows (follower_id, followee_id) VALUES ($1, $2)`, viewer.id, prefix.id)
@@ -83,7 +82,7 @@ func TestSearchUsersContraPostgres(t *testing.T) {
 		if rows[0].FollowedByMe || !rows[1].FollowedByMe {
 			t.Fatalf("followed_by_me: solo debía seguir a %s: %+v", prefix.username, rows)
 		}
-		if !rows[0].DisplayName.Valid || rows[0].DisplayName.String != "Exacto" || rows[1].DisplayName != (sql.NullString{}) {
+		if rows[0].DisplayName != "Exacto" || rows[1].DisplayName != "Segundo" {
 			t.Fatalf("display_name mal leído: %+v", rows)
 		}
 	})

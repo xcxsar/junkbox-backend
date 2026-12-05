@@ -26,7 +26,7 @@ type CreateUserParams struct {
 	Username       string         `json:"username"`
 	Email          string         `json:"email"`
 	HashedPassword string         `json:"hashed_password"`
-	DisplayName    sql.NullString `json:"display_name"`
+	DisplayName    string         `json:"display_name"`
 	AvatarUrl      sql.NullString `json:"avatar_url"`
 }
 
@@ -34,7 +34,7 @@ type CreateUserRow struct {
 	ID              uuid.UUID      `json:"id"`
 	Username        string         `json:"username"`
 	Email           string         `json:"email"`
-	DisplayName     sql.NullString `json:"display_name"`
+	DisplayName     string         `json:"display_name"`
 	AvatarUrl       sql.NullString `json:"avatar_url"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
@@ -83,7 +83,7 @@ func (q *Queries) ExistsUserByEmailOrUsername(ctx context.Context, arg ExistsUse
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE email = $1
 `
@@ -101,12 +101,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EmailVerifiedAt,
+		&i.UsernameChangedAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE id = $1
 `
@@ -124,12 +125,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EmailVerifiedAt,
+		&i.UsernameChangedAt,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at
+SELECT id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
 FROM users
 WHERE username = $1
 `
@@ -147,6 +149,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.EmailVerifiedAt,
+		&i.UsernameChangedAt,
 	)
 	return i, err
 }
@@ -159,6 +162,22 @@ WHERE id = $1
 
 func (q *Queries) MarkEmailVerified(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.ExecContext(ctx, markEmailVerified, id)
+	return err
+}
+
+const updateUserEmail = `-- name: UpdateUserEmail :exec
+UPDATE users
+SET email = $2
+WHERE id = $1
+`
+
+type UpdateUserEmailParams struct {
+	ID    uuid.UUID `json:"id"`
+	Email string    `json:"email"`
+}
+
+func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
+	_, err := q.db.ExecContext(ctx, updateUserEmail, arg.ID, arg.Email)
 	return err
 }
 
@@ -176,4 +195,60 @@ type UpdateUserPasswordParams struct {
 func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error {
 	_, err := q.db.ExecContext(ctx, updateUserPassword, arg.ID, arg.HashedPassword)
 	return err
+}
+
+const updateUserProfile = `-- name: UpdateUserProfile :one
+UPDATE users SET
+    display_name = COALESCE($1, display_name),
+    avatar_url = CASE WHEN $2::bool THEN $3 ELSE avatar_url END,
+    username = COALESCE($4::text, username),
+    username_changed_at = CASE
+        WHEN $4::text IS NOT NULL AND $4::text <> username THEN NOW()
+        ELSE username_changed_at
+    END
+WHERE id = $5
+  AND ($4::text IS NULL
+       OR $4::text = username
+       OR username_changed_at IS NULL
+       OR username_changed_at <= NOW() - make_interval(secs => $6::float8))
+RETURNING id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
+`
+
+type UpdateUserProfileParams struct {
+	DisplayName     sql.NullString `json:"display_name"`
+	SetAvatarUrl    bool           `json:"set_avatar_url"`
+	AvatarUrl       sql.NullString `json:"avatar_url"`
+	Username        sql.NullString `json:"username"`
+	ID              uuid.UUID      `json:"id"`
+	CooldownSeconds float64        `json:"cooldown_seconds"`
+}
+
+// UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
+// y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
+// con set_avatar_url. Un username distinto del actual exige que haya pasado
+// el cooldown desde el último cambio y renueva username_changed_at; si no ha
+// pasado, no actualiza nada y no devuelve filas.
+func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, updateUserProfile,
+		arg.DisplayName,
+		arg.SetAvatarUrl,
+		arg.AvatarUrl,
+		arg.Username,
+		arg.ID,
+		arg.CooldownSeconds,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.HashedPassword,
+		&i.DisplayName,
+		&i.AvatarUrl,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.EmailVerifiedAt,
+		&i.UsernameChangedAt,
+	)
+	return i, err
 }

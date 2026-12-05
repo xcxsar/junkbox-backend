@@ -20,6 +20,9 @@ type Querier interface {
 	// el resultado en la misma transacción (SKIP LOCKED: no espera filas que
 	// otra transacción tenga bloqueadas).
 	ClaimDueEmails(ctx context.Context, limit int32) ([]ClaimDueEmailsRow, error)
+	// ConsumeEmailChangeToken es ConsumeEmailToken para email_change: además
+	// del usuario devuelve el correo nuevo que guarda el token.
+	ConsumeEmailChangeToken(ctx context.Context, tokenHash string) (ConsumeEmailChangeTokenRow, error)
 	// ConsumeEmailToken marca el token como usado solo si sigue vigente; al ser
 	// un único UPDATE, dos peticiones concurrentes no pueden consumirlo dos veces.
 	ConsumeEmailToken(ctx context.Context, arg ConsumeEmailTokenParams) (uuid.UUID, error)
@@ -106,6 +109,7 @@ type Querier interface {
 	// song_id / album_id / artist_id llega con valor; las comparaciones con NULL
 	// se descartan y queda la del índice único correspondiente.
 	GetUserRating(ctx context.Context, arg GetUserRatingParams) (Rating, error)
+	// new_email solo se envía con el propósito email_change (CHECK en la tabla).
 	InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
 	// InsertSuggestions arma, para cada usuario, hasta max_per_user
@@ -258,7 +262,14 @@ type Querier interface {
 	UpdateComment(ctx context.Context, arg UpdateCommentParams) (int64, error)
 	UpdateReview(ctx context.Context, arg UpdateReviewParams) (int64, error)
 	UpdateSongAudioFeaturesAndEmbedding(ctx context.Context, arg UpdateSongAudioFeaturesAndEmbeddingParams) (int64, error)
+	UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error
 	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error
+	// UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
+	// y username NULL = no cambiar; avatar_url se cambia (incluso a NULL) solo
+	// con set_avatar_url. Un username distinto del actual exige que haya pasado
+	// el cooldown desde el último cambio y renueva username_changed_at; si no ha
+	// pasado, no actualiza nada y no devuelve filas.
+	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error)
 	UpsertAlbum(ctx context.Context, arg UpsertAlbumParams) (UpsertAlbumRow, error)
 	UpsertAlbumRating(ctx context.Context, arg UpsertAlbumRatingParams) (UpsertAlbumRatingRow, error)
 	// Los artistas simplificados de una búsqueda de canciones no traen géneros,

@@ -31,7 +31,7 @@ type FeedPage struct {
 type PublicProfile struct {
 	ID             uuid.UUID `json:"id"`
 	Username       string    `json:"username"`
-	DisplayName    *string   `json:"display_name"`
+	DisplayName    string    `json:"display_name"`
 	AvatarURL      *string   `json:"avatar_url"`
 	CreatedAt      time.Time `json:"created_at"`
 	FollowersCount int64     `json:"followers_count"`

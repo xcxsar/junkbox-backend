@@ -39,6 +39,7 @@ func (a *AccountTx) IssueEmailToken(ctx context.Context, tok ports.IssuedEmailTo
 			Purpose:   purpose,
 			TokenHash: tok.TokenHash,
 			ExpiresAt: tok.ExpiresAt,
+			NewEmail:  sql.NullString{String: tok.NewEmail, Valid: tok.NewEmail != ""},
 		}); err != nil {
 			return fmt.Errorf("postgres: guardar token de correo: %w", err)
 		}
@@ -90,6 +91,52 @@ func (a *AccountTx) VerifyEmail(ctx context.Context, tokenHash string) error {
 			return fmt.Errorf("postgres: marcar email verificado: %w", err)
 		}
 		return nil
+	})
+}
+
+// ConfirmEmailChange consume el token de cambio de correo, aplica el correo
+// nuevo, lo marca como verificado (recibir el enlace lo demuestra), invalida
+// los enlaces de recuperación y verificación pendientes (iban al correo
+// anterior), cierra todas las sesiones y encola el aviso al correo anterior.
+func (a *AccountTx) ConfirmEmailChange(ctx context.Context, tokenHash string, notify func(before sqlc.User, newEmail string) (domain.Email, error)) error {
+	return runInTx(ctx, a.db, func(q *sqlc.Queries) error {
+		row, err := q.ConsumeEmailChangeToken(ctx, tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrInvalidEmailToken
+		}
+		if err != nil {
+			return fmt.Errorf("postgres: consumir token de cambio de correo: %w", err)
+		}
+		before, err := q.GetUserByID(ctx, row.UserID)
+		if err != nil {
+			return fmt.Errorf("postgres: leer usuario: %w", err)
+		}
+		// Otra cuenta pudo registrar el correo después de pedir el cambio.
+		if err := q.UpdateUserEmail(ctx, sqlc.UpdateUserEmailParams{ID: row.UserID, Email: row.NewEmail.String}); err != nil {
+			if isUniqueViolation(err) {
+				return domain.ErrEmailTaken
+			}
+			return fmt.Errorf("postgres: actualizar email: %w", err)
+		}
+		if err := q.MarkEmailVerified(ctx, row.UserID); err != nil {
+			return fmt.Errorf("postgres: marcar email verificado: %w", err)
+		}
+		for _, purpose := range []sqlc.EmailTokenPurpose{sqlc.EmailTokenPurposePasswordReset, sqlc.EmailTokenPurposeEmailVerification} {
+			if err := q.InvalidateEmailTokens(ctx, sqlc.InvalidateEmailTokensParams{UserID: row.UserID, Purpose: purpose}); err != nil {
+				return fmt.Errorf("postgres: invalidar tokens de correo: %w", err)
+			}
+		}
+		if err := q.RevokeAllRefreshTokensByUser(ctx, row.UserID); err != nil {
+			return fmt.Errorf("postgres: revocar refresh tokens: %w", err)
+		}
+		if err := q.RevokeAllUserAccessTokens(ctx, row.UserID); err != nil {
+			return fmt.Errorf("postgres: corte global de access tokens: %w", err)
+		}
+		email, err := notify(before, row.NewEmail.String)
+		if err != nil {
+			return err
+		}
+		return enqueue(ctx, q, email)
 	})
 }
 

@@ -67,9 +67,9 @@ func TestCORSPeticionSimple(t *testing.T) {
 	}
 }
 
-func TestCORSPreflightPutDelete(t *testing.T) {
+func TestCORSPreflightPutPatchDelete(t *testing.T) {
 	h := newTestRouter([]string{frontendOrigin})
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		req := httptest.NewRequest(http.MethodOptions, "/api/v1/reviews/f5000000-0000-0000-0000-000000000001", nil)
 		req.Header.Set("Origin", frontendOrigin)
 		req.Header.Set("Access-Control-Request-Method", method)

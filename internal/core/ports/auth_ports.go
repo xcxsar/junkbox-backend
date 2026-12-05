@@ -20,6 +20,14 @@ type UserStore interface {
 	ExistsUserByEmailOrUsername(ctx context.Context, arg sqlc.ExistsUserByEmailOrUsernameParams) (bool, error)
 }
 
+// ProfileStore son las queries de la edición del perfil (USER-01).
+// UpdateUserProfile no devuelve filas (sql.ErrNoRows) si el usuario no
+// existe o si el cambio de username llega antes del cooldown.
+type ProfileStore interface {
+	GetUserByID(ctx context.Context, id uuid.UUID) (sqlc.User, error)
+	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
+}
+
 // RegistrationTx crea el usuario y registra sus consentimientos
 // (domain.RegistrationConsents con la versión dada) en una sola transacción:
 // no queda una cuenta sin consentimiento guardado.

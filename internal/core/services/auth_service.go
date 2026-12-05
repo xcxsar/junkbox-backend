@@ -85,10 +85,10 @@ func NewAuthService(users ports.UserStore, registration ports.RegistrationTx, to
 	return &AuthService{users: users, registration: registration, tokens: tokens, revocation: revocation, hasher: hasher, jwt: jwt, refreshTTL: refreshTTL, termsVersion: termsVersion}
 }
 
-// RegisterInput son los datos de alta de un usuario. DisplayName y
-// AvatarURL son opcionales (cadena vacía = sin valor). TermsAccepted es
-// obligatorio: sin aceptar los Términos y la Política de Privacidad no hay
-// alta.
+// RegisterInput son los datos de alta de un usuario. DisplayName es
+// obligatorio (USER-01) y AvatarURL opcional (cadena vacía = sin valor).
+// TermsAccepted es obligatorio: sin aceptar los Términos y la Política de
+// Privacidad no hay alta.
 type RegisterInput struct {
 	Username      string
 	Email         string
@@ -127,7 +127,7 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*domain.T
 		Username:       in.Username,
 		Email:          in.Email,
 		HashedPassword: hash,
-		DisplayName:    nullString(in.DisplayName),
+		DisplayName:    in.DisplayName,
 		AvatarUrl:      nullString(in.AvatarURL),
 	}, s.termsVersion)
 	if err != nil {
@@ -369,26 +369,68 @@ func validateRegister(in RegisterInput) error {
 	if !in.TermsAccepted {
 		return domain.NewValidationError("debes aceptar los Términos de Servicio y la Política de Privacidad")
 	}
-	if !usernamePattern.MatchString(in.Username) {
-		return domain.NewValidationError("username inválido: 3 a 50 caracteres (letras, números, '_' o '.')")
+	if err := validateUsername(in.Username); err != nil {
+		return err
 	}
-	if len(in.Email) > maxEmailLen {
-		return domain.NewValidationError("email inválido")
-	}
-	if addr, err := mail.ParseAddress(in.Email); err != nil || addr.Address != in.Email || !validEmailDomain(in.Email) {
-		return domain.NewValidationError("email inválido")
+	if err := validateEmail(in.Email); err != nil {
+		return err
 	}
 	if err := validatePassword(in.Password); err != nil {
 		return err
 	}
-	if utf8.RuneCountInString(in.DisplayName) > maxDisplayNameLen {
-		return domain.NewValidationError(fmt.Sprintf("display_name no puede superar %d caracteres", maxDisplayNameLen))
+	if err := validateDisplayName(in.DisplayName); err != nil {
+		return err
 	}
 	if in.AvatarURL != "" {
-		u, err := url.Parse(in.AvatarURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(in.AvatarURL) > maxAvatarURLLength {
-			return domain.NewValidationError("avatar_url debe ser una URL http(s) válida")
-		}
+		return validateAvatarURL(in.AvatarURL)
+	}
+	return nil
+}
+
+// reservedUsernames son los usernames que chocan con rutas fijas de
+// /users/{id}: chi prefiere la ruta fija, así que su perfil solo sería
+// accesible por UUID. Se rechazan en el registro y al cambiar el username.
+var reservedUsernames = map[string]bool{"search": true, "suggestions": true}
+
+// validateUsername espera el username ya recortado y en minúsculas.
+func validateUsername(username string) error {
+	if !usernamePattern.MatchString(username) {
+		return domain.NewValidationError("username inválido: 3 a 50 caracteres (letras, números, '_' o '.')")
+	}
+	if reservedUsernames[username] {
+		return domain.NewValidationError(fmt.Sprintf("el username %q está reservado", username))
+	}
+	return nil
+}
+
+// validateEmail espera el email ya recortado y en minúsculas.
+func validateEmail(email string) error {
+	if len(email) > maxEmailLen {
+		return domain.NewValidationError("email inválido")
+	}
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || !validEmailDomain(email) {
+		return domain.NewValidationError("email inválido")
+	}
+	return nil
+}
+
+// validateDisplayName exige un nombre visible (ya recortado) no vacío
+// (USER-01) y de como máximo maxDisplayNameLen caracteres.
+func validateDisplayName(name string) error {
+	if name == "" {
+		return domain.NewValidationError("display_name es requerido")
+	}
+	if utf8.RuneCountInString(name) > maxDisplayNameLen {
+		return domain.NewValidationError(fmt.Sprintf("display_name no puede superar %d caracteres", maxDisplayNameLen))
+	}
+	return nil
+}
+
+// validateAvatarURL exige una URL http(s) con host.
+func validateAvatarURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(raw) > maxAvatarURLLength {
+		return domain.NewValidationError("avatar_url debe ser una URL http(s) válida")
 	}
 	return nil
 }
@@ -420,8 +462,6 @@ func validatePassword(pw string) error {
 	return nil
 }
 
-// isUniqueViolation detecta el SQLSTATE 23505 (unique_violation) sin
-// acoplar el núcleo al driver: *pgconn.PgError expone SQLState().
 // validEmailDomain exige un dominio con al menos un punto y un TLD válido
 // (tldPattern). net/mail acepta "usuario@dominio" y literales IP; aquí no.
 func validEmailDomain(email string) bool {
@@ -430,6 +470,8 @@ func validEmailDomain(email string) bool {
 	return dot > 0 && tldPattern.MatchString(host[dot+1:])
 }
 
+// isUniqueViolation detecta el SQLSTATE 23505 (unique_violation) sin
+// acoplar el núcleo al driver: *pgconn.PgError expone SQLState().
 func isUniqueViolation(err error) bool {
 	var pgErr interface{ SQLState() string }
 	return errors.As(err, &pgErr) && pgErr.SQLState() == "23505"
@@ -466,7 +508,7 @@ func profileFromUser(u sqlc.User) domain.UserProfile {
 		ID:            u.ID,
 		Username:      u.Username,
 		Email:         u.Email,
-		DisplayName:   stringPtr(u.DisplayName),
+		DisplayName:   u.DisplayName,
 		AvatarURL:     stringPtr(u.AvatarUrl),
 		EmailVerified: u.EmailVerifiedAt.Valid,
 		CreatedAt:     u.CreatedAt,

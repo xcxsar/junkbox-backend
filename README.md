@@ -119,6 +119,7 @@ cp .env.template .env
 - `TERMS_VERSION` (opcional, por defecto `2026-11-12`, hasta 50 caracteres): versión vigente de los Términos de Servicio y la Política de Privacidad. Se guarda en `user_consents` en cada registro; hay que actualizarla al publicar documentos nuevos.
 - `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA con la que el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día cuando el cliente no envía `tz`.
 - `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan las sugerencias de usuarios (`GET /api/v1/users/suggestions`).
+- `USERNAME_CHANGE_COOLDOWN` (opcional, por defecto `720h` = 30 días): tiempo mínimo entre dos cambios de username (`PATCH /api/v1/users/me`). `0` desactiva el límite. El primer cambio siempre se permite.
 - `FRONTEND_URL` (opcional, por defecto el primer origen de `CORS_ALLOWED_ORIGINS`): origen del frontend al que apuntan los enlaces de los correos (`/restablecer-contrasena#token=…` y `/verificar-correo#token=…`).
 - `PASSWORD_RESET_TTL` / `EMAIL_VERIFICATION_TTL` (opcionales, por defecto `30m` y `24h`): vigencia de los enlaces de recuperación y de verificación.
 - `MAIL_DRIVER` (opcional, por defecto `log`): `log` escribe los correos en la consola sin enviarlos; `smtp` los envía con la configuración `SMTP_*`.
@@ -362,6 +363,9 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/feed` | Bearer | Feed de reseñas "Para ti" (por día y popularidad) o "Siguiendo", con cursor |
 | `GET` | `/api/v1/users/suggestions` | Bearer | Usuarios sugeridos por gustos parecidos ("Conecta por lo que suena") |
 | `GET` | `/api/v1/users/search` | Bearer | Búsqueda de usuarios por username o nombre visible |
+| `PATCH` | `/api/v1/users/me` | Bearer | Edita el nombre visible, el username o la foto del usuario autenticado |
+| `POST` | `/api/v1/users/me/email` | Bearer + contraseña | Pide cambiar el correo: envía un enlace de confirmación al correo nuevo |
+| `POST` | `/api/v1/users/me/email/confirm` | Token del correo | Confirma el cambio de correo y cierra todas las sesiones |
 | `GET` | `/api/v1/users/{id}` | Bearer | Perfil público (UUID o username) con contadores de seguidores |
 | `POST` | `/api/v1/users/{id}/follow` | Bearer | Seguir a un usuario |
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
@@ -397,11 +401,11 @@ ok
 Crea una nueva cuenta de usuario en la plataforma. Emite un par inicial de tokens y el perfil.
 
 **Cuerpo de la petición (JSON):**
-- `username` (string, obligatorio): Nombre de usuario único (handle). Se guarda en minúsculas y debe tener de 3 a 50 caracteres entre letras, números, `_` y `.` (`^[a-z0-9_.]{3,50}$`).
+- `username` (string, obligatorio): Nombre de usuario único (handle). Se guarda en minúsculas y debe tener de 3 a 50 caracteres entre letras, números, `_` y `.` (`^[a-z0-9_.]{3,50}$`). `search` y `suggestions` están reservados porque chocan con rutas fijas de `/users/{id}`.
 - `email` (string, obligatorio): Correo electrónico válido y único, de hasta 255 caracteres. Se guarda en minúsculas y el dominio debe tener un punto y un TLD válido.
 - `password` (string, obligatorio): Contraseña de mínimo 8 caracteres que incluya letras, números y caracteres especiales (máximo 72 bytes).
 - `terms_accepted` (boolean, obligatorio): debe ser `true`. Si falta o es `false`, responde `400`. Al registrarse se guarda la aceptación de los Términos y la Política de Privacidad con la versión `TERMS_VERSION`.
-- `display_name` (string, opcional): Nombre visible, hasta 100 caracteres.
+- `display_name` (string, obligatorio): Nombre visible, de 1 a 100 caracteres. Se recortan los espacios de los extremos; si falta, es `null`, está vacío o es solo espacios, responde `400`. Puede repetirse entre usuarios.
 - `avatar_url` (string, opcional): Enlace `http(s)` a imagen de perfil.
 
 ```bash
@@ -1401,6 +1405,84 @@ curl -i "http://localhost:8080/api/v1/users/search?q=beltran" \
 
 ---
 
+#### 30. Editar el Perfil (`PATCH /api/v1/users/me`)
+Cambia el nombre visible, el username o la foto del usuario autenticado. Solo se aplican los campos enviados: un campo ausente no cambia. El correo no se edita aquí (endpoint 31); enviarlo responde `400` (campo desconocido). Para leer el perfil propio se sigue usando `GET /auth/me`.
+
+**Cuerpo de la petición (JSON, todos opcionales):**
+- `display_name` (string): de 1 a 100 caracteres, con las mismas reglas que el registro. No se puede borrar: `null`, `""` o solo espacios responden `400`.
+- `username` (string): mismas reglas que el registro (incluidos los reservados). `null` responde `400`. Un username ocupado responde `409`. Solo se puede cambiar una vez cada `USERNAME_CHANGE_COOLDOWN` (30 días por defecto); antes responde `429` con la fecha en el mensaje y la cabecera `Retry-After` (segundos). Enviar el username actual no cuenta como cambio. El primer cambio siempre se permite.
+- `avatar_url` (string o `null`): URL `http(s)`, como en el registro. `null` o `""` borran la foto.
+
+```bash
+curl -i -X PATCH http://localhost:8080/api/v1/users/me \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "display_name": "César B.", "username": "cesar_b", "avatar_url": null }'
+```
+
+**Respuesta (`200 OK`):** el mismo `UserProfile` que `GET /auth/me`.
+```json
+{
+  "id": "b1000000-0000-0000-0000-000000000001",
+  "username": "cesar_b",
+  "email": "cesar@junkbox.local",
+  "display_name": "César B.",
+  "avatar_url": null,
+  "email_verified": true,
+  "created_at": "2026-10-27T00:00:00Z"
+}
+```
+
+**Errores:** `400` validación · `401` sin token · `409 { "error": "el username ya está registrado" }` · `429 { "error": "solo puedes cambiar tu username una vez cada 30 días; podrás volver a cambiarlo a partir de 2026-12-31T18:00:00Z" }`.
+
+El access token vigente conserva el username anterior en su claim `username` hasta el siguiente `POST /auth/refresh`; el backend no lo usa para nada más.
+
+---
+
+#### 31. Pedir Cambio de Correo (`POST /api/v1/users/me/email`)
+Envía al correo nuevo un enlace a `FRONTEND_URL/confirmar-correo#token=…`, válido 24 horas (`EMAIL_VERIFICATION_TTL`) y de un solo uso. **El correo no cambia hasta confirmarlo** (endpoint 32). Un enlace nuevo invalida el anterior; se permiten 3 por hora.
+
+**Cuerpo de la petición (JSON):**
+- `email` (string, obligatorio): correo nuevo, con las reglas del registro.
+- `password` (string, obligatorio): contraseña actual.
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/users/me/email \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "email": "nuevo@junkbox.local", "password": "Password123!" }'
+```
+
+**Respuestas:**
+- `200 OK`: `{ "message": "Te enviamos un enlace a nuevo@junkbox.local para confirmar el cambio." }`
+- `400 Bad Request`: falta un campo, el correo es inválido o es igual al actual.
+- `401 Unauthorized`: `{ "error": "credenciales inválidas" }` (contraseña incorrecta) o sin token. La contraseña se comprueba antes que el correo, así que sin ella no se puede averiguar si un correo existe.
+- `409 Conflict`: `{ "error": "el email ya está registrado" }`.
+- `429 Too Many Requests`: más de 3 enlaces en una hora, con `Retry-After`.
+
+---
+
+#### 32. Confirmar Cambio de Correo (`POST /api/v1/users/me/email/confirm`)
+No requiere Bearer: el enlace puede abrirse en otro dispositivo y se autentica con su token. Aplica el correo nuevo y, en la misma transacción:
+- lo marca como verificado;
+- invalida los enlaces de recuperación de contraseña y de verificación pendientes (iban al correo anterior);
+- **cierra todas las sesiones** (refresh tokens y access tokens);
+- envía al correo anterior un aviso del cambio, con el correo nuevo enmascarado (`n****@junkbox.local`).
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/users/me/email/confirm \
+  -H "Content-Type: application/json" \
+  -d '{ "token": "r7Bi4G3vwt..." }'
+```
+
+**Respuestas:**
+- `200 OK`: `{ "message": "Correo actualizado. Inicia sesión de nuevo." }`
+- `400 Bad Request`: falta `token`.
+- `401 Unauthorized`: `{ "error": "token inválido o expirado" }` (no existe, ya se usó, caducó o es de otro propósito).
+- `409 Conflict`: `{ "error": "el email ya está registrado" }` si otra cuenta registró ese correo después de pedir el cambio. El correo no cambia.
+
+---
+
 ### Formato Estándar de Errores
 
 Todas las respuestas con error devuelven formato JSON uniforme:
@@ -1411,11 +1493,12 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 }
 ```
 
-- `400 Bad Request`: parámetros faltantes, JSON malformado (incluidos campos desconocidos) o campos con formato inválido (p. ej. `type` distinto de `track`/`artist`/`album`, `target_type` distinto de `song`/`album`/`artist`, `limit` fuera de 1–50, un `{id}` o `target_id` que no es ni un ID local ni un ID de Spotify, `score` fuera de 0.5–5.0 o que no es múltiplo de 0.5, o `content` de reseña fuera de 5–5000 caracteres).
-- `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, o token de correo (recuperación/verificación) inválido, usado o expirado.
+- `400 Bad Request`: parámetros faltantes, JSON malformado (incluidos campos desconocidos) o campos con formato inválido (p. ej. `type` distinto de `track`/`artist`/`album`, `target_type` distinto de `song`/`album`/`artist`, `limit` fuera de 1–50, un `{id}` o `target_id` que no es ni un ID local ni un ID de Spotify, `score` fuera de 0.5–5.0 o que no es múltiplo de 0.5, `content` de reseña fuera de 5–5000 caracteres, o `display_name` vacío o `null`).
+- `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, contraseña incorrecta al pedir un cambio de correo, o token de correo (recuperación, verificación o cambio de correo) inválido, usado o expirado.
 - `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario.
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
-- `409 Conflict`: `username` o `email` ya registrado, o segunda reseña del mismo usuario sobre el mismo objetivo.
+- `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo.
+- `429 Too Many Requests`: cambio de username antes de `USERNAME_CHANGE_COOLDOWN` o más de 3 cambios de correo por hora. Incluye la cabecera `Retry-After` (segundos).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).
 

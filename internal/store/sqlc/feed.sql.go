@@ -54,7 +54,7 @@ type ListFollowingFeedRow struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	AuthorUsername    string         `json:"author_username"`
-	AuthorDisplayName sql.NullString `json:"author_display_name"`
+	AuthorDisplayName string         `json:"author_display_name"`
 	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
@@ -160,7 +160,7 @@ type ListPopularFeedRow struct {
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	AuthorUsername    string         `json:"author_username"`
-	AuthorDisplayName sql.NullString `json:"author_display_name"`
+	AuthorDisplayName string         `json:"author_display_name"`
 	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`

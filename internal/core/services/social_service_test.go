@@ -181,7 +181,7 @@ func TestSearchUsersMapeaYPasaElViewer(t *testing.T) {
 	me, other := uuid.New(), uuid.New()
 	store.searchRows = []sqlc.SearchUsersRow{{
 		ID: other, Username: "lily_g",
-		DisplayName:  sql.NullString{String: "Lily García", Valid: true},
+		DisplayName:  "Lily García",
 		FollowedByMe: true,
 	}}
 
@@ -196,7 +196,7 @@ func TestSearchUsersMapeaYPasaElViewer(t *testing.T) {
 		t.Fatalf("resultado inesperado: %+v", res)
 	}
 	u := res.Results[0]
-	if u.ID != other || u.Username != "lily_g" || u.DisplayName == nil || *u.DisplayName != "Lily García" || u.AvatarURL != nil || !u.FollowedByMe {
+	if u.ID != other || u.Username != "lily_g" || u.DisplayName != "Lily García" || u.AvatarURL != nil || !u.FollowedByMe {
 		t.Fatalf("usuario mal mapeado: %+v", u)
 	}
 }

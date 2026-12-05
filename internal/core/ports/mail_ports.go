@@ -29,6 +29,9 @@ type IssuedEmailToken struct {
 	TokenHash string
 	ExpiresAt time.Time
 	Email     domain.Email
+	// NewEmail es el correo que se aplicará al confirmar; solo con
+	// domain.PurposeEmailChange (vacío en los demás propósitos).
+	NewEmail string
 }
 
 // AccountTx agrupa las operaciones de cuenta que deben ser atómicas. Cada
@@ -47,6 +50,13 @@ type AccountTx interface {
 	// VerifyEmail consume el token de verificación y marca el email como
 	// verificado. Devuelve domain.ErrInvalidEmailToken si no es válido.
 	VerifyEmail(ctx context.Context, tokenHash string) error
+	// ConfirmEmailChange consume el token de cambio de correo y aplica el
+	// correo nuevo: lo marca como verificado, invalida los enlaces de
+	// recuperación y verificación pendientes, cierra todas las sesiones y
+	// encola el aviso que construye notify con el usuario anterior al cambio
+	// y el correo nuevo. Devuelve domain.ErrInvalidEmailToken si el token no
+	// es válido y domain.ErrEmailTaken si el correo ya es de otra cuenta.
+	ConfirmEmailChange(ctx context.Context, tokenHash string, notify func(before sqlc.User, newEmail string) (domain.Email, error)) error
 }
 
 // OutboxStore son las operaciones del worker sobre email_outbox. WithTx

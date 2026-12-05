@@ -7,10 +7,32 @@ package sqlc
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+const consumeEmailChangeToken = `-- name: ConsumeEmailChangeToken :one
+UPDATE user_email_tokens
+SET used_at = NOW()
+WHERE token_hash = $1 AND purpose = 'email_change' AND used_at IS NULL AND expires_at > NOW()
+RETURNING user_id, new_email
+`
+
+type ConsumeEmailChangeTokenRow struct {
+	UserID   uuid.UUID      `json:"user_id"`
+	NewEmail sql.NullString `json:"new_email"`
+}
+
+// ConsumeEmailChangeToken es ConsumeEmailToken para email_change: además
+// del usuario devuelve el correo nuevo que guarda el token.
+func (q *Queries) ConsumeEmailChangeToken(ctx context.Context, tokenHash string) (ConsumeEmailChangeTokenRow, error) {
+	row := q.db.QueryRowContext(ctx, consumeEmailChangeToken, tokenHash)
+	var i ConsumeEmailChangeTokenRow
+	err := row.Scan(&i.UserID, &i.NewEmail)
+	return i, err
+}
 
 const consumeEmailToken = `-- name: ConsumeEmailToken :one
 UPDATE user_email_tokens
@@ -52,8 +74,8 @@ func (q *Queries) CountRecentEmailTokens(ctx context.Context, arg CountRecentEma
 }
 
 const insertEmailToken = `-- name: InsertEmailToken :exec
-INSERT INTO user_email_tokens (user_id, purpose, token_hash, expires_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO user_email_tokens (user_id, purpose, token_hash, expires_at, new_email)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type InsertEmailTokenParams struct {
@@ -61,14 +83,17 @@ type InsertEmailTokenParams struct {
 	Purpose   EmailTokenPurpose `json:"purpose"`
 	TokenHash string            `json:"token_hash"`
 	ExpiresAt time.Time         `json:"expires_at"`
+	NewEmail  sql.NullString    `json:"new_email"`
 }
 
+// new_email solo se envía con el propósito email_change (CHECK en la tabla).
 func (q *Queries) InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error {
 	_, err := q.db.ExecContext(ctx, insertEmailToken,
 		arg.UserID,
 		arg.Purpose,
 		arg.TokenHash,
 		arg.ExpiresAt,
+		arg.NewEmail,
 	)
 	return err
 }

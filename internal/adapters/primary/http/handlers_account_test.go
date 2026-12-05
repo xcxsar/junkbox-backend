@@ -60,6 +60,9 @@ func (f *accountFakes) ResetPassword(_ context.Context, tokenHash, _ string, _ f
 func (f *accountFakes) VerifyEmail(context.Context, string) error {
 	return domain.ErrInvalidEmailToken
 }
+func (f *accountFakes) ConfirmEmailChange(context.Context, string, func(sqlc.User, string) (domain.Email, error)) error {
+	return domain.ErrInvalidEmailToken
+}
 
 type plainHasher struct{}
 

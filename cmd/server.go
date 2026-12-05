@@ -124,6 +124,7 @@ func runServer(cmd *cobra.Command) {
 		log.Println("aviso: sin SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET; la búsqueda será solo local")
 	}
 	musicSvc := services.NewMusicService(queries, importer, provider, queue, cfg.SearchFallbackThreshold, enrich)
+	profileSvc := services.NewProfileService(queries, cfg.UsernameChangeCooldown)
 	ratingSvc := services.NewRatingService(queries, musicSvc)
 	reviewSvc := services.NewReviewService(queries, musicSvc, musicSvc)
 	recommendationSvc := services.NewRecommendationService(postgres.NewRecommendationStore(db), enrich)
@@ -149,6 +150,7 @@ func runServer(cmd *cobra.Command) {
 		Reviews:        httpapi.NewReviewHandler(reviewSvc),
 		Home:           httpapi.NewHomeHandler(recommendationSvc),
 		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
+		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
 		JWT:            jwtManager,
 		Revocation:     revocationChecker,
 		AllowedOrigins: cfg.CORSAllowedOrigins,

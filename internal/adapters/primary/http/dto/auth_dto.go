@@ -5,10 +5,11 @@ import "github.com/xcxsar/junkbox-backend/internal/core/domain"
 
 // RegisterRequest es el cuerpo de POST /api/v1/auth/register.
 type RegisterRequest struct {
-	Username    string `json:"username"`
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	DisplayName string `json:"display_name,omitempty"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	// DisplayName es obligatorio (USER-01): vacío o ausente responde 400.
+	DisplayName string `json:"display_name"`
 	AvatarURL   string `json:"avatar_url,omitempty"`
 	// TermsAccepted es obligatorio: false o ausente responde 400.
 	TermsAccepted bool `json:"terms_accepted"`

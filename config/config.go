@@ -57,6 +57,9 @@ type Config struct {
 	// SuggestionsRefreshInterval es cada cuánto el worker recalcula las
 	// sugerencias de usuarios (default 1h).
 	SuggestionsRefreshInterval time.Duration
+	// UsernameChangeCooldown es el tiempo mínimo entre dos cambios de
+	// username (USER-01, default 720h = 30 días); 0 lo desactiva.
+	UsernameChangeCooldown time.Duration
 
 	// FrontendURL es el origen del frontend al que apuntan los enlaces de
 	// los correos (default: el primer origen de CORS_ALLOWED_ORIGINS).
@@ -152,6 +155,12 @@ func Load(envFile string) (*Config, error) {
 	}
 	cfg.SuggestionsRefreshInterval = suggestionsInterval
 
+	usernameCooldown, err := durationOr("USERNAME_CHANGE_COOLDOWN", 720*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	cfg.UsernameChangeCooldown = usernameCooldown
+
 	enrichBudget, err := durationOr("SEARCH_ENRICH_BUDGET", 2*time.Second)
 	if err != nil {
 		return nil, err
@@ -203,6 +212,9 @@ func (c *Config) validate() error {
 	}
 	if c.SearchEnrichBudget <= 0 {
 		return fmt.Errorf("config: SEARCH_ENRICH_BUDGET debe ser positivo")
+	}
+	if c.UsernameChangeCooldown < 0 {
+		return fmt.Errorf("config: USERNAME_CHANGE_COOLDOWN no puede ser negativo")
 	}
 	if c.SuggestionsRefreshInterval < time.Minute {
 		return fmt.Errorf("config: SUGGESTIONS_REFRESH_INTERVAL debe ser de al menos 1m")

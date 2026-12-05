@@ -864,7 +864,7 @@ Implementación:
 | `q` vacía o de más de 100 caracteres, `limit` fuera de 1–50 | `400` |
 | Sin token | `401` |
 
-`query` y `count` se añaden por coherencia con `/music/search` (aditivo). El username `search` queda accesible solo por UUID en `/users/{id}`, igual que `suggestions`. Los usernames válidos admiten letras, números, `_` y `.`, así que alguien podría registrarlo.
+`query` y `count` se añaden por coherencia con `/music/search` (aditivo). El username `search` queda accesible solo por UUID en `/users/{id}`, igual que `suggestions`. Los usernames válidos admiten letras, números, `_` y `.`, así que alguien podría registrarlo. *(Actualización: desde USER-01 ambos están reservados en el registro y en la edición.)*
 
 #### Qué tiene que hacer el frontend
 
@@ -889,3 +889,81 @@ Implementación:
   - que `%`, `_` y `\` no coinciden con nadie. Sin el escape, "%" devolvía a todos los usuarios: comprobado quitándolo a propósito.
 - `EXPLAIN`: la consulta usa `idx_users_search_trgm`.
 - Prueba manual contra el servidor local con el usuario `xcxsar`: "cesar_beltran", "ce" y "beltran" → `cesar_beltran`; "sanchez" y "Raymundo Sanches" → `raymundo_sanchez`; "xcxsar" (uno mismo) → `[]`; `q` vacía → `400`. Respuestas en 20–40 ms.
+
+---
+
+### USER-01 · Editar el perfil
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-03
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+Configuración permite cambiar el nombre visible (puede repetirse entre usuarios), el username, el correo y la foto, pero no había ningún endpoint para actualizar el usuario. Se pidió:
+
+- `PUT /api/v1/users/me` (o `PATCH` si se añade al CORS), con Bearer y todos los campos opcionales: `{ display_name?: string | null, username?: string, avatar_url?: string | null }`, con las reglas del registro. Respuesta `200 UserProfile`; errores `400`, `401` y `409 "el username ya está registrado"`.
+- Cambiar el correo con verificación: `POST /api/v1/users/me/email { email, password }` envía un enlace al correo nuevo y el cambio solo se aplica al confirmarlo.
+
+Mientras tanto, "Guardar cambios" y "Cambiar foto" quedaban deshabilitados con la nota "Pendiente del backend".
+
+#### Decisión
+
+| Tema | Decisión |
+| --- | --- |
+| Método | `PATCH /users/me` parcial: un campo ausente no cambia. Se añade `PATCH` al CORS |
+| Respuesta | `200 UserProfile`, el mismo de `/auth/me` |
+| Nombre visible | **Obligatorio siempre**: no se acepta vacío, solo espacios ni `null`, tampoco en el registro. Las cuentas que no tenían nombre toman su username |
+| Username | Reglas del registro; `409` si está ocupado; un cambio cada `USERNAME_CHANGE_COOLDOWN` (30 días por defecto, `429` antes). `search` y `suggestions` quedan reservados |
+| Foto | Solo URL `http(s)`; no hay subida de archivos |
+| Correo | Con Bearer y contraseña; el enlace va al correo nuevo (24 h, 3 por hora). Se confirma en un endpoint propio sin Bearer, que cierra todas las sesiones y avisa al correo anterior |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 30–32).
+
+`PATCH /api/v1/users/me` (Bearer), todos opcionales:
+
+```json
+{ "display_name": "César B.", "username": "cesar_b", "avatar_url": null }
+```
+
+| Campo | Ausente | `null` | Valor |
+| --- | --- | --- | --- |
+| `display_name` | No cambia | `400` | 1–100 caracteres (se recortan los espacios); vacío → `400` |
+| `username` | No cambia | `400` | Reglas del registro, sin `search` ni `suggestions` |
+| `avatar_url` | No cambia | Borra la foto | URL `http(s)`; `""` también la borra |
+
+| Caso | Respuesta |
+| --- | --- |
+| OK | `200 UserProfile` |
+| Validación, `email` en el cuerpo | `400` |
+| Sin token | `401` |
+| Username ocupado | `409 {"error": "el username ya está registrado"}` |
+| Username cambiado hace menos de 30 días | `429` con la fecha en el mensaje y `Retry-After` (segundos) |
+
+`POST /api/v1/users/me/email` (Bearer) `{ "email", "password" }` → `200 { "message": "Te enviamos un enlace a <correo> para confirmar el cambio." }`. Errores: `400` (inválido o igual al actual), `401 "credenciales inválidas"` (contraseña incorrecta), `409 "el email ya está registrado"` y `429` (más de 3 por hora).
+
+`POST /api/v1/users/me/email/confirm` (sin Bearer) `{ "token" }` → `200 { "message": "Correo actualizado. Inicia sesión de nuevo." }`. Errores: `401 "token inválido o expirado"` y `409` si otra cuenta tomó el correo entretanto.
+
+**Cambio incompatible:** `POST /auth/register` exige ahora `display_name`. Sin él, o vacío, responde `400 "username, email, password y display_name son requeridos"`. Además, `display_name` ya nunca llega como `null` en perfiles, reseñas, comentarios, búsquedas ni sugerencias.
+
+#### Qué tiene que hacer el frontend
+
+1. **Registro:** hacer obligatorio el nombre visible en el formulario.
+2. **Configuración:** habilitar "Guardar cambios" con `PATCH /users/me`, enviando solo los campos que cambiaron. Actualizar la sesión con el `UserProfile` de la respuesta.
+3. Mostrar el `409` del username junto al campo y, ante un `429`, el mensaje (incluye la fecha en la que podrá volver a cambiarlo).
+4. **"Cambiar foto":** pedir o generar una URL (p. ej. Dicebear) y enviarla en `avatar_url`; `null` la quita.
+5. **Cambio de correo:** pedir el correo nuevo y la contraseña, llamar a `POST /users/me/email` y mostrar el mensaje.
+6. Crear la ruta `/confirmar-correo`: leer el token del fragmento (`#token=`), llamar a `POST /users/me/email/confirm` y, con `200`, cerrar la sesión local y llevar al login.
+
+#### Pendiente / fuera de alcance
+
+- No hay subida de imágenes: la foto es una URL.
+- No hay cambio de contraseña con sesión iniciada (solo la recuperación por correo).
+- No hay una forma de ver ni cancelar un cambio de correo pendiente; caduca solo a las 24 h o lo reemplaza uno nuevo.
+- Los enlaces antiguos a `/users/{username}` dejan de funcionar tras cambiar el username (los de UUID siguen funcionando).
+
+#### Verificación
+
+- `go test ./...`: `profile_service_test.go`, las pruebas de cambio de correo de `account_email_service_test.go`, `handlers_profile_test.go`, las del registro sin nombre (`auth_service_test.go` y `handlers_auth_test.go`), el preflight `PATCH` (`router_test.go`) y `TestUsernameChangeCooldown` (`config_test.go`).
+- `make test-db`: `TestUpdateUserProfileContraPostgres` y `TestConfirmEmailChangeContraPostgres` (`internal/adapters/secondary/postgres/user_profile_test.go`).

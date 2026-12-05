@@ -81,6 +81,14 @@ Este documento establece la especificación técnica, diseño de arquitectura y 
   - [13.2 Consulta `SearchUsers` (`db/queries/social.sql`)](#132-consulta-searchusers-dbqueriessocialsql)
   - [13.3 Código](#133-código)
   - [13.4 Verificación](#134-verificación)
+- [14. USER-01: Editar el Perfil](#14-user-01-editar-el-perfil)
+  - [14.1 Esquema: `user_profile_edit`](#141-esquema-user_profile_edit)
+  - [14.2 Edición del Perfil (`PATCH /users/me`)](#142-edición-del-perfil-patch-usersme)
+  - [14.3 Cambio de Correo](#143-cambio-de-correo)
+  - [14.4 Nombre Visible Obligatorio](#144-nombre-visible-obligatorio)
+  - [14.5 Código](#145-código)
+  - [14.6 Decisiones](#146-decisiones)
+  - [14.7 Verificación](#147-verificación)
 
 ---
 
@@ -256,6 +264,10 @@ FEED_DEFAULT_TIMEZONE="America/Mazatlan"
 # Cada cuánto se recalculan las sugerencias de usuarios (GET /api/v1/users/suggestions).
 # También se puede forzar con `make suggestions-refresh`.
 SUGGESTIONS_REFRESH_INTERVAL="1h"
+
+# Tiempo mínimo entre dos cambios de username (PATCH /api/v1/users/me).
+# 720h = 30 días; "0" desactiva el límite. El primer cambio siempre se permite.
+USERNAME_CHANGE_COOLDOWN="720h"
 
 # Correos de cuenta (recuperación de contraseña y verificación de email).
 # Origen del frontend al que apuntan los enlaces (default: primer origen de CORS).
@@ -871,7 +883,7 @@ junkbox-backend/
 │   ├── server.go                # subcomando `server`: arma dependencias, workers, purgas periódicas, shutdown elegante
 │   └── suggestions.go           # HOME-05: subcomando `suggestions refresh`
 ├── config/
-│   ├── config.go                # DATABASE_URL, JWT_SECRET (≥32), ACCESS/REFRESH_TOKEN_TTL, HTTP_ADDR; F3: SPOTIFY_*, FREQBLOG_API_KEY, SEARCH_FALLBACK_THRESHOLD, SEARCH_ENRICH_BUDGET; CORS_ALLOWED_ORIGINS; AUTH-02: FRONTEND_URL, *_TTL, MAIL_*, SMTP_*; AUTH-03: TERMS_VERSION; HOME-04: FEED_DEFAULT_TIMEZONE; HOME-05: SUGGESTIONS_REFRESH_INTERVAL
+│   ├── config.go                # DATABASE_URL, JWT_SECRET (≥32), ACCESS/REFRESH_TOKEN_TTL, HTTP_ADDR; F3: SPOTIFY_*, FREQBLOG_API_KEY, SEARCH_FALLBACK_THRESHOLD, SEARCH_ENRICH_BUDGET; CORS_ALLOWED_ORIGINS; AUTH-02: FRONTEND_URL, *_TTL, MAIL_*, SMTP_*; AUTH-03: TERMS_VERSION; HOME-04: FEED_DEFAULT_TIMEZONE; HOME-05: SUGGESTIONS_REFRESH_INTERVAL; USER-01: USERNAME_CHANGE_COOLDOWN
 │   └── config_test.go
 ├── db/
 │   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
@@ -885,6 +897,7 @@ junkbox-backend/
 │   │   │   └── http/
 │   │   │       ├── dto/
 │   │   │       │   ├── auth_dto.go               # incluye los cuerpos de AUTH-02
+│   │   │       │   ├── profile_dto.go            # USER-01: PATCH /users/me y cambio de correo
 │   │   │       │   └── review_dto.go             # F4 y comentarios (HOME-04)
 │   │   │       ├── middleware/
 │   │   │       │   ├── auth_middleware.go        # AuthMiddleware + RevocationChecker
@@ -896,6 +909,7 @@ junkbox-backend/
 │   │   │       ├── handlers_comments.go          # HOME-04: comentarios (métodos de SocialHandler)
 │   │   │       ├── handlers_home.go              # HOME-01: /home
 │   │   │       ├── handlers_home_test.go
+│   │   │       ├── handlers_profile.go           # USER-01: PATCH /users/me y cambio de correo (+ _test)
 │   │   │       ├── handlers_music.go             # F3: /music/search, tracks, artists, albums; SEARCH-02: discografía
 │   │   │       ├── handlers_ratings.go           # F4: /ratings
 │   │   │       ├── handlers_reviews.go           # F4: /reviews
@@ -918,7 +932,8 @@ junkbox-backend/
 │   │       │   ├── recommendation_store.go       # HOME-01: transacción con iterative_scan
 │   │       │   ├── registration_tx.go            # AUTH-03: usuario + user_consents en una transacción
 │   │       │   ├── suggestion_store.go           # HOME-05: recálculo por lotes
-│   │       │   ├── tx.go
+│   │       │   ├── tx.go                         # runInTx e isUniqueViolation
+│   │       │   ├── user_profile_test.go          # USER-01: integración (TEST_DATABASE_URL)
 │   │       │   └── users_search_test.go          # SEARCH-04: integración (TEST_DATABASE_URL)
 │   │       ├── security/
 │   │       │   ├── hasher.go
@@ -932,12 +947,12 @@ junkbox-backend/
 │   │           └── client_test.go
 │   ├── core/
 │   │   ├── domain/
-│   │   │   ├── email.go             # AUTH-02
+│   │   │   ├── email.go             # AUTH-02 (+ PurposeEmailChange, USER-01)
 │   │   │   ├── music.go             # F3: Track, Artist, Album, SearchResult, Imported*, EmbeddingJob, EnrichmentJob
 │   │   │   ├── recommendation.go    # HOME-01: HomeFeed, HomeSection, RecommendationSeed, HomeItem
 │   │   │   ├── review.go            # F4: Target, Rating, Review, ReviewPage, RatingStats, ErrForbidden, ErrReviewAlreadyExists
 │   │   │   ├── social.go            # HOME-04, HOME-05 y SEARCH-04: FeedPage, PublicProfile, FollowPage, Comment, SuggestionPage, UserSearchResult
-│   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio
+│   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio (+ ErrUsernameTaken, ErrEmailTaken, RateLimitError, USER-01)
 │   │   ├── ports/
 │   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager
 │   │   │   ├── mail_ports.go            # AUTH-02: Mailer y stores de tokens de correo y outbox
@@ -946,7 +961,7 @@ junkbox-backend/
 │   │   │   ├── review_ports.go          # F4: TargetResolver, RatingStore, ReviewStore
 │   │   │   └── social_ports.go          # HOME-04/05: FeedStore, SocialStore, CommentStore, CommentRemover, SuggestionStore, SuggestionRefresher
 │   │   └── services/
-│   │       ├── account_email_service.go       # AUTH-02 (+ _test)
+│   │       ├── account_email_service.go       # AUTH-02 y cambio de correo de USER-01 (+ _test)
 │   │       ├── artist_discography.go          # SEARCH-02 (+ _test)
 │   │       ├── audio_features_worker.go       # F3 (+ _test)
 │   │       ├── auth_service.go                # (+ _test)
@@ -961,6 +976,7 @@ junkbox-backend/
 │   │       ├── rating_service.go              # F4
 │   │       ├── recommendation_service.go      # HOME-01 (+ _test)
 │   │       ├── review_service.go              # F4 (+ _test)
+│   │       ├── profile_service.go             # USER-01: edición del perfil (+ _test)
 │   │       ├── social_service.go              # HOME-04 y SEARCH-04 (+ _test)
 │   │       ├── suggestion_service.go          # HOME-05: servicio y worker (+ _test)
 │   │       ├── track_enrichment.go            # enriquecimiento compartido (búsqueda, Inicio)
@@ -996,13 +1012,13 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
 1. `Register(ctx, RegisterInput) (*TokenPair, *UserProfile, error)`:
    - Normaliza: `trim` en todos los campos; username y email a minúsculas.
    - Valida y devuelve `ValidationError` sin tocar la BD si algo no cumple:
-     - username con `^[a-z0-9_.]{3,50}$`;
+     - username con `^[a-z0-9_.]{3,50}$` y distinto de los reservados `search` y `suggestions` (USER-01: chocan con rutas fijas de `/users/{id}`);
      - email parseable por `net/mail`, sin nombre visible y de ≤255 caracteres;
      - password de al menos 8 caracteres y como máximo 72 bytes (bcrypt ignora lo que pase de 72), con al menos una letra, un número y un carácter especial (puntuación o símbolo Unicode);
-     - `display_name` de ≤100 caracteres;
+     - `display_name` obligatorio desde USER-01: no vacío tras el `trim` y de ≤100 caracteres;
      - `avatar_url`, si viene, debe ser una URL `http(s)` con host.
    - Comprueba la unicidad con `ExistsUserByEmailOrUsername`. Si dos registros simultáneos pasan esa comprobación, el `INSERT` falla con SQLSTATE `23505`, que también se traduce a `ErrUserAlreadyExists`. Se detecta con `errors.As` contra `interface{ SQLState() string }`, que implementa `*pgconn.PgError`, sin acoplar el núcleo a pgx.
-   - Genera el hash bcrypt (coste 12), inserta el usuario (`display_name`/`avatar_url` vacíos → `NULL`) y emite el `TokenPair` inicial con un `family_id` nuevo.
+   - Genera el hash bcrypt (coste 12), inserta el usuario (`avatar_url` vacío → `NULL`) y emite el `TokenPair` inicial con un `family_id` nuevo.
 2. `Login(ctx, identifier, password) (*TokenPair, *UserProfile, error)`:
    - Normaliza el `identifier` a minúsculas y busca por email si contiene `@`, o por username si no.
    - Si el usuario no existe, compara igualmente la contraseña contra un hash bcrypt fijo, para que la respuesta tarde lo mismo y no revele qué cuentas existen. Usuario inexistente y contraseña incorrecta devuelven el mismo `ErrInvalidCredentials`.
@@ -1044,7 +1060,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
 #### 3.5.3 Adaptadores Primarios HTTP Chi (`internal/adapters/primary/http/`)
 
 1. **DTOs (`dto/auth_dto.go`):**
-   - `RegisterRequest`: `username`, `email`, `password`, `display_name` (opcional), `avatar_url` (opcional), `terms_accepted` (obligatorio; `false` o ausente → 400). Al registrarse se guarda en `user_consents` una fila por documento (`terms`, `privacy`) con la versión `TERMS_VERSION`, en la misma transacción que el usuario (`postgres.RegistrationTx`).
+   - `RegisterRequest`: `username`, `email`, `password`, `display_name` (obligatorio desde USER-01; el handler responde 400 si falta), `avatar_url` (opcional), `terms_accepted` (obligatorio; `false` o ausente → 400). Al registrarse se guarda en `user_consents` una fila por documento (`terms`, `privacy`) con la versión `TERMS_VERSION`, en la misma transacción que el usuario (`postgres.RegistrationTx`).
    - `LoginRequest`: `identifier` (email o username), `password`.
    - `RefreshRequest`: `refresh_token`.
    - `LogoutRequest`: `refresh_token`, `all_sessions` (booleano opcional).
@@ -1073,7 +1089,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Inyecta los `*domain.AccessClaims` en el `context.Context` de la petición (`ClaimsFromContext`).
 4. **Router (`router.go`):**
 
-   Antes de las rutas se monta `cors.Handler` (`go-chi/cors`) con los orígenes de `CORS_ALLOWED_ORIGINS` (por defecto `http://localhost:5173`), métodos `GET`/`POST`/`PUT`/`DELETE`/`OPTIONS` (`PUT` y `DELETE` desde la Fase 4), `Max-Age` de 300 s, cabeceras `Authorization` y `Content-Type`, y sin credenciales (la auth no usa cookies). `config.Load` rechaza una lista vacía, comodines y orígenes con ruta. Además, `go-chi/cors` trata una lista vacía como "todos los orígenes", así que el router la convierte en "ninguno".
+   Antes de las rutas se monta `cors.Handler` (`go-chi/cors`) con los orígenes de `CORS_ALLOWED_ORIGINS` (por defecto `http://localhost:5173`), métodos `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS` (`PUT` y `DELETE` desde la Fase 4, `PATCH` desde USER-01), `Max-Age` de 300 s, cabeceras `Authorization` y `Content-Type`, y sin credenciales (la auth no usa cookies). `config.Load` rechaza una lista vacía, comodines y orígenes con ruta. Además, `go-chi/cors` trata una lista vacía como "todos los orígenes", así que el router la convierte en "ninguno".
 
    ```go
    r.Get("/healthz", ...) // 200 "ok"
@@ -3036,10 +3052,96 @@ Usa `f_unaccent`, de la migración `20261117000012` (SEARCH-01). Sirve para los 
 | Servicio | `SocialService.SearchUsers` en `social_service.go`: `q` recortada, obligatoria y de ≤ 100 caracteres; `limit` de 1 a 50, 20 por defecto |
 | Adaptador primario | `SocialHandler.SearchUsers` en `handlers_social.go`; ruta `GET /users/search` en el grupo protegido de `router.go`, declarada antes de `/users/{id}` |
 
-Como chi prefiere la ruta fija, un usuario llamado `search` (o `suggestions`) solo es accesible por UUID en `/users/{id}`.
+Como chi prefiere la ruta fija, un usuario llamado `search` (o `suggestions`) solo sería accesible por UUID en `/users/{id}`. Desde USER-01 esos usernames están reservados (§14).
 
 ### 13.4 Verificación
 
 - `go test ./...`: `TestSearchUsersMapeaYPasaElViewer`, `TestSearchUsersSinResultadosDevuelveListaVacia` y `TestSearchUsersValidaciones` (`social_service_test.go`).
 - `make test-db`: `TestSearchUsersContraPostgres` (`postgres/users_search_test.go`): orden, exclusión de quien busca, `followed_by_me`, tildes y mayúsculas, erratas y escape de `%`, `_` y `\`.
 - `EXPLAIN`: la consulta usa `idx_users_search_trgm`.
+
+---
+
+## 14. USER-01: Editar el Perfil
+
+Configuración permite cambiar el nombre visible, el username, la foto y el correo. Contrato en el README (endpoints 30–32) y decisiones en [`docs/solicitudes.md` (USER-01)](docs/solicitudes.md).
+
+### 14.1 Esquema: `user_profile_edit`
+
+`db/migrations/20261203000016_user_profile_edit.sql`:
+
+- **Nombre obligatorio:** rellena con el `username` los `display_name` nulos o en blanco y después añade `NOT NULL` y `CHECK (btrim(display_name) <> '')` (`users_display_name_not_blank`). sqlc pasa `DisplayName` de `sql.NullString` a `string` en todas las filas que lo leen.
+- **`users.username_changed_at`** (`TIMESTAMPTZ`, `NULL` = nunca lo cambió): base del límite de frecuencia.
+- **Cambio de correo:** valor `email_change` en `email_token_purpose` y columna `user_email_tokens.new_email`, con `CHECK ((purpose = 'email_change') = (new_email IS NOT NULL))`. El correo pendiente vive en el token, así que caduca y se purga con él (`PurgeExpiredEmailTokens`).
+- **Down:** borra los tokens `email_change`, las columnas y los `CHECK`, y quita el `NOT NULL`. No revierte el backfill y deja `email_change` en el enum, porque Postgres no permite quitar valores de un enum.
+
+`ALTER TYPE … ADD VALUE` corre dentro de la transacción de goose porque el valor no se usa en ella; el `CHECK` compara `purpose::text` por la misma razón.
+
+### 14.2 Edición del Perfil (`PATCH /users/me`)
+
+- **Ausente frente a `null`:** `dto.UpdateProfileRequest` usa `json.RawMessage`. Un campo ausente queda en `nil` (no cambia) y uno enviado como `null` queda como `"null"`. El handler rechaza `null` en `display_name` y `username`; en `avatar_url`, `null` borra la foto. `decodeBody` rechaza campos desconocidos, así que `email` responde 400.
+- **Una sola consulta:** `UpdateUserProfile` (`db/queries/users.sql`) aplica solo lo enviado (`COALESCE` con `sqlc.narg` y la bandera `set_avatar_url` para poder poner `NULL`). Si el username cambia de verdad, exige `username_changed_at IS NULL OR username_changed_at <= NOW() - cooldown` en el mismo `WHERE` y renueva la fecha. Así, dos peticiones simultáneas no pueden saltarse el límite, y un cambio rechazado no aplica tampoco el resto de campos.
+- **Sin filas:** `ProfileService.Update` relee al usuario. Si no existe, devuelve `ErrInvalidCredentials` (401, como `Me`). Si existe, el cooldown no ha pasado y devuelve `*domain.RateLimitError` con `RetryAt = username_changed_at + cooldown`; `writeServiceError` responde 429 con `Retry-After`.
+- **`23505`:** la única restricción `UNIQUE` que puede romper la consulta es la del username, y se traduce a `ErrUsernameTaken` (409 `"el username ya está registrado"`).
+- **Validación:** reutiliza las funciones que se extrajeron de `validateRegister` (`validateUsername`, `validateDisplayName`, `validateAvatarURL`), con los reservados incluidos.
+- **Token vigente:** el claim `username` del access token queda desactualizado hasta el siguiente refresh. Es inocuo: el núcleo no lo lee y `Refresh` relee al usuario.
+- **Rutas:** `/users/me` es fija, así que chi la prefiere a `/users/{id}`; "me" no puede ser un username porque tiene menos de 3 caracteres. `GET /users/me` no existe y cae en `/users/{id}`, que responde 400; el perfil propio se lee con `GET /auth/me`.
+
+### 14.3 Cambio de Correo
+
+**Pedir (`AccountEmailService.RequestEmailChange`, Bearer):**
+1. Valida el correo (`validateEmail`).
+2. Compara la contraseña antes de mirar si el correo está ocupado, para que una sesión robada no sirva para averiguar qué correos existen.
+3. Rechaza el mismo correo (400) y uno ocupado (`ErrEmailTaken`, 409).
+4. Aplica el límite de 3 por hora (`CountRecentEmailTokens` con `email_change`, 429).
+5. `IssueEmailToken` invalida el enlace anterior, guarda el token con `new_email` y encola en el outbox el correo `email_change`, **dirigido al correo nuevo** (`emailTemplate.renderTo`). El enlace apunta a `FRONTEND_URL/confirmar-correo#token=…` y vale `EMAIL_VERIFICATION_TTL` (24 h).
+
+**Confirmar (`postgres.AccountTx.ConfirmEmailChange`, sin Bearer), en una transacción:**
+1. `ConsumeEmailChangeToken` lo marca como usado y devuelve `user_id` y `new_email` (un único `UPDATE`, como `ConsumeEmailToken`).
+2. `UpdateUserEmail`: si otra cuenta registró el correo entretanto, el `23505` se traduce a `ErrEmailTaken` y se revierte todo, incluido el consumo del token.
+3. `MarkEmailVerified`.
+4. `InvalidateEmailTokens` para `password_reset` y `email_verification`, porque esos enlaces iban al correo anterior.
+5. `RevokeAllRefreshTokensByUser` y `RevokeAllUserAccessTokens`: se cierran todas las sesiones, como en el reset de contraseña.
+6. Encola el aviso `email_changed` al correo anterior, con el nuevo enmascarado (`maskEmail`: `n****@dominio`).
+
+### 14.4 Nombre Visible Obligatorio
+
+El registro exige `display_name`: el handler responde 400 si falta, y `validateDisplayName` también si queda vacío tras el `trim`. Los tipos de dominio que lo exponen (`UserProfile`, `PublicProfile` y `ReviewAuthor`, con lo que lo embeben: `FollowEntry`, `UserSearchEntry` y `UserSuggestion`) pasan de `*string` a `string`. El JSON conserva la forma, pero `display_name` ya nunca es `null`. `greetingName` sigue cayendo al username por si acaso.
+
+### 14.5 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema | `db/migrations/20261203000016_user_profile_edit.sql` |
+| Queries | `UpdateUserProfile` y `UpdateUserEmail` en `db/queries/users.sql`; `InsertEmailToken` (con `new_email`) y `ConsumeEmailChangeToken` en `db/queries/user_email_tokens.sql` |
+| Dominio | `ErrUsernameTaken`, `ErrEmailTaken` y `RateLimitError` en `domain/user.go`; `PurposeEmailChange` en `domain/email.go` |
+| Puertos | `ProfileStore` en `ports/auth_ports.go`; `IssuedEmailToken.NewEmail` y `AccountTx.ConfirmEmailChange` en `ports/mail_ports.go` |
+| Servicios | `profile_service.go` (`ProfileService.Update`); `RequestEmailChange` y `ConfirmEmailChange` en `account_email_service.go`; validadores compartidos y `reservedUsernames` en `auth_service.go`; `renderTo` y `maskEmail` en `emails.go`; plantillas `email_change` y `email_changed` |
+| Adaptadores | `postgres/account_tx.go` (`ConfirmEmailChange`), `postgres/tx.go` (`isUniqueViolation`); `http/handlers_profile.go` (`ProfileHandler`), `dto/profile_dto.go`; `writeServiceError` añade 409 y 429; rutas en `router.go` (`RouterOptions.Profile`) y `PATCH` en CORS |
+| Configuración | `USERNAME_CHANGE_COOLDOWN` en `config.go` y `.env.template`; cableado en `cmd/server.go` |
+
+### 14.6 Decisiones
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Método | `PATCH /users/me` parcial (ausente = no cambia) | `PUT` parcial (incoherente con `PUT /reviews/{id}`); `PUT` de reemplazo |
+| Respuesta | `UserProfile`, igual que `/auth/me` | `UserProfile` + `pending_email` |
+| Nombre visible | Obligatorio en el registro y en la edición; backfill + `NOT NULL` | Solo validar en la aplicación (seguirían llegando `null`) |
+| Límite del username | `USERNAME_CHANGE_COOLDOWN` (30 días), 429 con `Retry-After` | 7 días fijos; 400 de validación |
+| Usernames reservados | `search` y `suggestions` en el registro y en la edición | Solo en la edición; no reservar |
+| Foto | Solo URL `http(s)` | Subida al backend; URL firmada de un proveedor |
+| Correo pendiente | Columna `new_email` en el token | `users.pending_email` (dos lugares con estado) |
+| Pedir cambio de correo | Bearer + contraseña; 409 si está ocupado; 429 al superar el límite | Solo Bearer; respuesta silenciosa |
+| Confirmación | Endpoint propio sin Bearer; avisa al correo anterior, marca verificado, invalida reset y verificación y cierra todas las sesiones | Reusar `/auth/email/verify`; emitir tokens nuevos |
+
+### 14.7 Verificación
+
+- `go test ./...`:
+  - `profile_service_test.go`: solo lo enviado, avatar puesto y borrado, validaciones (incluido el reservado), username normalizado, 409, cooldown, mismo username, cooldown 0 y usuario borrado.
+  - `account_email_service_test.go`: el enlace va al correo nuevo y nada cambia antes de confirmar; errores (contraseña antes que ocupado); límite por hora; confirmación (verificado, sesiones, aviso enmascarado al anterior, reset invalidado, un solo uso); token de otro propósito; correo ocupado entretanto; `maskEmail`.
+  - `auth_service_test.go`: registro sin nombre, en blanco o largo, recorte y usernames reservados.
+  - `handlers_profile_test.go`: ausente frente a `null`, rechazos sin tocar la BD, 409, 429 con `Retry-After`, Bearer obligatorio y confirmación sin Bearer.
+  - `handlers_auth_test.go`: registro sin `display_name`.
+  - `router_test.go`: preflight `PATCH`.
+  - `config_test.go`: `USERNAME_CHANGE_COOLDOWN`.
+- `make test-db`: `TestUpdateUserProfileContraPostgres` (cooldown atómico, `UNIQUE`, avatar y `CHECK` del nombre) y `TestConfirmEmailChangeContraPostgres` (efectos de la transacción, un solo uso, correo ocupado entretanto y `CHECK` de `new_email`) en `postgres/user_profile_test.go`.

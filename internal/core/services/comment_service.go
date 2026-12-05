@@ -225,7 +225,7 @@ func commentFromRow(r sqlc.GetCommentRow) domain.Comment {
 		Author: domain.ReviewAuthor{
 			ID:          r.UserID,
 			Username:    r.AuthorUsername,
-			DisplayName: stringPtr(r.AuthorDisplayName),
+			DisplayName: r.AuthorDisplayName,
 			AvatarURL:   stringPtr(r.AuthorAvatarUrl),
 		},
 		Content:      stringPtr(r.Content),

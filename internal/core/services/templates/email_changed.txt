@@ -1,0 +1,5 @@
+Hola, {{.Name}}:
+
+El correo de tu cuenta de JunkBox se cambió a {{.Address}} y cerramos todas tus sesiones abiertas. A partir de ahora, este correo ya no está asociado a tu cuenta.
+
+Si no fuiste tú, contacta al equipo de JunkBox de inmediato.

@@ -23,6 +23,7 @@ const maxEmailTokensPerHour = 3
 const (
 	resetPasswordPath = "/restablecer-contrasena"
 	verifyEmailPath   = "/verificar-correo"
+	confirmEmailPath  = "/confirmar-correo"
 )
 
 // AccountEmailConfig ajusta el servicio. Los TTL en cero usan los defaults.
@@ -106,6 +107,82 @@ func (s *AccountEmailService) ResendVerification(ctx context.Context, claims *do
 		return nil
 	}
 	return s.issue(ctx, user, domain.PurposeEmailVerification)
+}
+
+// RequestEmailChange inicia el cambio de correo del usuario autenticado
+// (USER-01): exige su contraseña y envía al correo nuevo un enlace de un solo
+// uso; el correo solo cambia al confirmarlo (ConfirmEmailChange). Un enlace
+// nuevo invalida el anterior. Contraseña incorrecta → ErrInvalidCredentials;
+// correo de otra cuenta → ErrEmailTaken; más de maxEmailTokensPerHour
+// enlaces en una hora → *domain.RateLimitError.
+func (s *AccountEmailService) RequestEmailChange(ctx context.Context, claims *domain.AccessClaims, newEmail, password string) error {
+	newEmail = strings.ToLower(strings.TrimSpace(newEmail))
+	if err := validateEmail(newEmail); err != nil {
+		return err
+	}
+	user, err := s.users.GetUserByID(ctx, claims.UserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ErrInvalidCredentials
+	}
+	if err != nil {
+		return fmt.Errorf("cuenta: buscar usuario: %w", err)
+	}
+	// La contraseña va antes de comprobar si el correo está ocupado, para
+	// que una sesión robada no sirva para averiguar qué correos existen.
+	if err := s.hasher.Compare(user.HashedPassword, []byte(password)); err != nil {
+		return domain.ErrInvalidCredentials
+	}
+	if newEmail == user.Email {
+		return domain.NewValidationError("el email nuevo es igual al actual")
+	}
+	if _, err := s.users.GetUserByEmail(ctx, newEmail); err == nil {
+		return domain.ErrEmailTaken
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("cuenta: buscar email: %w", err)
+	}
+
+	recent, err := s.tokens.CountRecentEmailTokens(ctx, sqlc.CountRecentEmailTokensParams{
+		UserID:  user.ID,
+		Purpose: sqlc.EmailTokenPurposeEmailChange,
+	})
+	if err != nil {
+		return fmt.Errorf("cuenta: contar tokens recientes: %w", err)
+	}
+	if recent >= maxEmailTokensPerHour {
+		return &domain.RateLimitError{
+			Msg:     fmt.Sprintf("solo se pueden pedir %d cambios de correo por hora; inténtalo más tarde", maxEmailTokensPerHour),
+			RetryAt: time.Now().Add(time.Hour),
+		}
+	}
+
+	token, err := newRefreshToken()
+	if err != nil {
+		return err
+	}
+	ttl := s.cfg.VerifyTTL
+	email, err := emailChangeEmail.renderTo(user, newEmail, emailData{
+		Link: s.cfg.FrontendURL + confirmEmailPath + "#token=" + token,
+		TTL:  humanDuration(ttl),
+	})
+	if err != nil {
+		return err
+	}
+	return s.tx.IssueEmailToken(ctx, ports.IssuedEmailToken{
+		UserID:    user.ID,
+		Purpose:   domain.PurposeEmailChange,
+		TokenHash: hashToken(token),
+		ExpiresAt: time.Now().Add(ttl),
+		Email:     email,
+		NewEmail:  newEmail,
+	})
+}
+
+// ConfirmEmailChange aplica el correo nuevo con el token del enlace, cierra
+// todas las sesiones y avisa al correo anterior.
+func (s *AccountEmailService) ConfirmEmailChange(ctx context.Context, token string) error {
+	return s.tx.ConfirmEmailChange(ctx, hashToken(token), func(before sqlc.User, newEmail string) (domain.Email, error) {
+		return emailChangedEmail.renderTo(before, before.Email, emailData{Address: maskEmail(newEmail)})
+	})
 }
 
 // SendVerification envía el enlace de verificación a un usuario recién

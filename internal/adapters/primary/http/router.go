@@ -27,7 +27,10 @@ type RouterOptions struct {
 	// Social expone el feed de reseñas, perfiles, seguidores, Me gusta y
 	// comentarios. Si es nil, esas rutas no se montan.
 	Social *SocialHandler
-	JWT    chimw.JWTValidator
+	// Profile expone la edición del perfil propio y el cambio de correo
+	// (USER-01). Si es nil, esas rutas no se montan.
+	Profile *ProfileHandler
+	JWT     chimw.JWTValidator
 	// Revocation comprueba la denylist y el corte global en cada petición
 	// autenticada. Si es nil, se omite la comprobación (tests).
 	Revocation chimw.TokenRevocation
@@ -60,6 +63,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 			r.Post("/auth/password/forgot", opts.Account.ForgotPassword)
 			r.Post("/auth/password/reset", opts.Account.ResetPassword)
 			r.Post("/auth/email/verify", opts.Account.VerifyEmail)
+		}
+		if opts.Profile != nil {
+			// Sin Bearer: el enlace del correo nuevo puede abrirse en otro
+			// dispositivo; se autentica con su token de un solo uso.
+			r.Post("/users/me/email/confirm", opts.Profile.ConfirmEmailChange)
 		}
 
 		// Endpoints protegidos (logout necesita el access token para
@@ -95,11 +103,18 @@ func NewRouter(opts RouterOptions) http.Handler {
 			if opts.Home != nil {
 				r.Get("/home", opts.Home.Home)
 			}
+			if opts.Profile != nil {
+				// /users/me es una ruta fija: chi la prefiere a /users/{id}
+				// (un username tiene al menos 3 caracteres, así que "me" no
+				// choca con ninguno).
+				r.Patch("/users/me", opts.Profile.Update)
+				r.Post("/users/me/email", opts.Profile.RequestEmailChange)
+			}
 			if opts.Social != nil {
 				r.Get("/feed", opts.Social.Feed)
-				// Rutas fijas antes que /users/{id}: chi las prefiere, así que
-				// los usernames "suggestions" y "search" solo son accesibles
-				// por UUID.
+				// Rutas fijas antes que /users/{id}: chi las prefiere, por eso
+				// los usernames "suggestions" y "search" están reservados
+				// (reservedUsernames en services).
 				r.Get("/users/suggestions", opts.Social.Suggestions)
 				r.Get("/users/search", opts.Social.SearchUsers)
 				r.Get("/users/{id}", opts.Social.Profile)
@@ -127,7 +142,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 func corsHandler(origins []string) func(http.Handler) http.Handler {
 	opts := cors.Options{
 		AllowedOrigins: origins,
-		AllowedMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions},
+		AllowedMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowedHeaders: []string{"Authorization", "Content-Type"},
 		MaxAge:         300,
 	}

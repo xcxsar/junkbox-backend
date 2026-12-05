@@ -15,4 +15,7 @@ type EmailTokenPurpose string
 const (
 	PurposePasswordReset     EmailTokenPurpose = "password_reset"
 	PurposeEmailVerification EmailTokenPurpose = "email_verification"
+	// PurposeEmailChange confirma un correo nuevo (USER-01); el token guarda
+	// ese correo hasta que se confirma.
+	PurposeEmailChange EmailTokenPurpose = "email_change"
 )

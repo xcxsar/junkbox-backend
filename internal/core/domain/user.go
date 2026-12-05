@@ -24,6 +24,11 @@ var (
 	// ErrInvalidEmailToken: el token enviado por correo (recuperación o
 	// verificación) no existe, ya se usó o expiró.
 	ErrInvalidEmailToken = errors.New("auth: token de correo inválido o expirado")
+	// ErrUsernameTaken: el username nuevo ya pertenece a otra cuenta
+	// (USER-01).
+	ErrUsernameTaken = errors.New("perfil: el username ya está registrado")
+	// ErrEmailTaken: el correo nuevo ya pertenece a otra cuenta (USER-01).
+	ErrEmailTaken = errors.New("perfil: el email ya está registrado")
 )
 
 // ValidationError indica datos de entrada inválidos. Su mensaje es apto
@@ -37,12 +42,21 @@ func (e *ValidationError) Error() string { return e.Msg }
 // NewValidationError crea un ValidationError con el mensaje dado.
 func NewValidationError(msg string) error { return &ValidationError{Msg: msg} }
 
+// RateLimitError indica que la acción se repitió demasiado pronto (429).
+// RetryAt es cuándo vuelve a estar permitida; Msg es apto para el cliente.
+type RateLimitError struct {
+	Msg     string
+	RetryAt time.Time
+}
+
+func (e *RateLimitError) Error() string { return e.Msg }
+
 // UserProfile es el perfil público del usuario devuelto por register/login/me.
 type UserProfile struct {
 	ID            uuid.UUID `json:"id"`
 	Username      string    `json:"username"`
 	Email         string    `json:"email"`
-	DisplayName   *string   `json:"display_name"`
+	DisplayName   string    `json:"display_name"`
 	AvatarURL     *string   `json:"avatar_url"`
 	EmailVerified bool      `json:"email_verified"`
 	CreatedAt     time.Time `json:"created_at"`

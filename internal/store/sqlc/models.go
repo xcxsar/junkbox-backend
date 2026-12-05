@@ -60,6 +60,7 @@ type EmailTokenPurpose string
 const (
 	EmailTokenPurposePasswordReset     EmailTokenPurpose = "password_reset"
 	EmailTokenPurposeEmailVerification EmailTokenPurpose = "email_verification"
+	EmailTokenPurposeEmailChange       EmailTokenPurpose = "email_change"
 )
 
 func (e *EmailTokenPurpose) Scan(src interface{}) error {
@@ -255,15 +256,16 @@ type SongMetadatum struct {
 }
 
 type User struct {
-	ID              uuid.UUID      `json:"id"`
-	Username        string         `json:"username"`
-	Email           string         `json:"email"`
-	HashedPassword  string         `json:"hashed_password"`
-	DisplayName     sql.NullString `json:"display_name"`
-	AvatarUrl       sql.NullString `json:"avatar_url"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	EmailVerifiedAt sql.NullTime   `json:"email_verified_at"`
+	ID                uuid.UUID      `json:"id"`
+	Username          string         `json:"username"`
+	Email             string         `json:"email"`
+	HashedPassword    string         `json:"hashed_password"`
+	DisplayName       string         `json:"display_name"`
+	AvatarUrl         sql.NullString `json:"avatar_url"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	EmailVerifiedAt   sql.NullTime   `json:"email_verified_at"`
+	UsernameChangedAt sql.NullTime   `json:"username_changed_at"`
 }
 
 type UserAccessRevocation struct {
@@ -286,6 +288,7 @@ type UserEmailToken struct {
 	ExpiresAt time.Time         `json:"expires_at"`
 	UsedAt    sql.NullTime      `json:"used_at"`
 	CreatedAt time.Time         `json:"created_at"`
+	NewEmail  sql.NullString    `json:"new_email"`
 }
 
 type UserSuggestion struct {

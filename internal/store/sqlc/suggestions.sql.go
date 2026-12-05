@@ -202,7 +202,7 @@ type ListPopularUsersParams struct {
 type ListPopularUsersRow struct {
 	ID          uuid.UUID      `json:"id"`
 	Username    string         `json:"username"`
-	DisplayName sql.NullString `json:"display_name"`
+	DisplayName string         `json:"display_name"`
 	AvatarUrl   sql.NullString `json:"avatar_url"`
 }
 
@@ -266,7 +266,7 @@ type ListSuggestionsForUserRow struct {
 	Similarity      sql.NullFloat64 `json:"similarity"`
 	ComputedAt      time.Time       `json:"computed_at"`
 	Username        string          `json:"username"`
-	DisplayName     sql.NullString  `json:"display_name"`
+	DisplayName     string          `json:"display_name"`
 	AvatarUrl       sql.NullString  `json:"avatar_url"`
 }
 

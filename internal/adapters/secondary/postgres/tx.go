@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/xcxsar/junkbox-backend/internal/store/sqlc"
@@ -24,4 +25,11 @@ func runInTx(ctx context.Context, db *sql.DB, fn func(q *sqlc.Queries) error) er
 		return fmt.Errorf("postgres: confirmar transacción: %w", err)
 	}
 	return nil
+}
+
+// isUniqueViolation detecta el SQLSTATE 23505 (unique_violation), que
+// *pgconn.PgError expone con SQLState().
+func isUniqueViolation(err error) bool {
+	var pgErr interface{ SQLState() string }
+	return errors.As(err, &pgErr) && pgErr.SQLState() == "23505"
 }
