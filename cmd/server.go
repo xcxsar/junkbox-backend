@@ -126,6 +126,16 @@ func runServer(cmd *cobra.Command) {
 	}
 	musicSvc := services.NewMusicService(queries, importer, provider, queue, cfg.SearchFallbackThreshold, enrich)
 	profileSvc := services.NewProfileService(queries, cfg.UsernameChangeCooldown)
+
+	// 4b. Vinculación de la cuenta de Spotify del usuario (SPOT-01). El
+	// perfil muestra la cuenta vinculada aunque la vinculación esté
+	// desactivada; sin configurar, las rutas /spotify/* responden 503.
+	authSvc.SetSpotifyLinks(queries)
+	profileSvc.SetSpotifyLinks(queries)
+	spotifyLinkSvc, err := newSpotifyLinkService(cfg, queries, postgres.NewSpotifyLinkTx(db))
+	if err != nil {
+		fatalf("spotify: %v", err)
+	}
 	ratingSvc := services.NewRatingService(queries, musicSvc)
 	reviewSvc := services.NewReviewService(queries, musicSvc, musicSvc)
 	recommendationSvc := services.NewRecommendationService(postgres.NewRecommendationStore(db), enrich)
@@ -153,6 +163,7 @@ func runServer(cmd *cobra.Command) {
 		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
 		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
 		Preferences:    httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
+		Spotify:        httpapi.NewSpotifyHandler(spotifyLinkSvc, cfg.FrontendURL),
 		JWT:            jwtManager,
 		Revocation:     revocationChecker,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
@@ -201,6 +212,7 @@ func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 			purge(ctx, "tokens de correo expirados", q.PurgeExpiredEmailTokens)
 			purge(ctx, "outbox de correo", q.PurgeOldOutbox)
 			purge(ctx, "intentos de contraseña", q.PurgeOldPasswordAttempts)
+			purge(ctx, "states de Spotify vencidos", q.PurgeExpiredSpotifyOAuthStates)
 		}
 	}
 }
@@ -214,6 +226,29 @@ func purge(ctx context.Context, what string, fn func(context.Context) (int64, er
 	if n > 0 {
 		log.Printf("purga de %s: %d filas eliminadas", what, n)
 	}
+}
+
+// newSpotifyLinkService construye la vinculación de Spotify (SPOT-01), o
+// devuelve nil si no está configurada.
+func newSpotifyLinkService(cfg *config.Config, queries *sqlc.Queries, tx *postgres.SpotifyLinkTx) (*services.SpotifyLinkService, error) {
+	if !cfg.SpotifyLinkEnabled() {
+		log.Println("aviso: sin SPOTIFY_LINK_*; la vinculación de cuentas de Spotify responderá 503")
+		return nil, nil
+	}
+	keys := make([]security.CipherKey, len(cfg.SpotifyTokenKeys))
+	for i, k := range cfg.SpotifyTokenKeys {
+		keys[i] = security.CipherKey{ID: k.ID, Key: k.Key}
+	}
+	cipher, err := security.NewTokenCipher(keys)
+	if err != nil {
+		return nil, err
+	}
+	oauth := spotify.NewUserAuth(spotify.UserAuthConfig{
+		ClientID:     cfg.SpotifyLinkClientID,
+		ClientSecret: cfg.SpotifyLinkClientSecret,
+		RedirectURI:  cfg.SpotifyLinkRedirectURI,
+	})
+	return services.NewSpotifyLinkService(queries, tx, oauth, cipher), nil
 }
 
 // newMailer construye el driver de correo elegido en MAIL_DRIVER.

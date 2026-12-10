@@ -68,6 +68,8 @@ type AuthService struct {
 	// se configuran con SetPasswordChange.
 	passwordChange   ports.PasswordChangeTx
 	passwordAttempts ports.PasswordAttemptStore
+	// spotifyLinks completa UserProfile.spotify (SPOT-01); nil = siempre null.
+	spotifyLinks ports.SpotifyLinkSummaryStore
 	// now y sleep se sustituyen en los tests de ChangePassword.
 	now   func() time.Time
 	sleep func(time.Duration)
@@ -83,6 +85,23 @@ type VerificationSender interface {
 // Register.
 func (s *AuthService) SetVerificationSender(v VerificationSender) {
 	s.verification = v
+}
+
+// SetSpotifyLinks hace que los perfiles de login y /auth/me incluyan la
+// cuenta de Spotify vinculada (SPOT-01).
+func (s *AuthService) SetSpotifyLinks(store ports.SpotifyLinkSummaryStore) {
+	s.spotifyLinks = store
+}
+
+// profile arma el perfil del usuario con su cuenta de Spotify vinculada.
+func (s *AuthService) profile(ctx context.Context, user sqlc.User) (domain.UserProfile, error) {
+	profile := profileFromUser(user)
+	spotify, err := SpotifyProfileFor(ctx, s.spotifyLinks, user.ID)
+	if err != nil {
+		return domain.UserProfile{}, err
+	}
+	profile.Spotify = spotify
+	return profile, nil
 }
 
 // NewAuthService crea el servicio. refreshTTL es la vigencia de los
@@ -201,11 +220,14 @@ func (s *AuthService) Login(ctx context.Context, identifier, password string) (*
 		return nil, nil, domain.ErrInvalidCredentials
 	}
 
+	profile, err := s.profile(ctx, user)
+	if err != nil {
+		return nil, nil, err
+	}
 	pair, err := s.issuePair(ctx, user, uuid.New() /* family nueva */)
 	if err != nil {
 		return nil, nil, err
 	}
-	profile := profileFromUser(user)
 	return &pair.TokenPair, &profile, nil
 }
 
@@ -334,7 +356,10 @@ func (s *AuthService) Me(ctx context.Context, claims *domain.AccessClaims) (*dom
 		}
 		return nil, fmt.Errorf("auth: buscar usuario: %w", err)
 	}
-	profile := profileFromUser(user)
+	profile, err := s.profile(ctx, user)
+	if err != nil {
+		return nil, err
+	}
 	return &profile, nil
 }
 

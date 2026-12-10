@@ -194,3 +194,72 @@ func TestUsernameChangeCooldown(t *testing.T) {
 		}
 	}
 }
+
+// SPOT-01: las cuatro variables de la vinculación van juntas o ninguna.
+func setSpotifyLink(t *testing.T) {
+	t.Setenv("SPOTIFY_LINK_CLIENT_ID", "link-id")
+	t.Setenv("SPOTIFY_LINK_CLIENT_SECRET", "link-secret")
+	t.Setenv("SPOTIFY_LINK_REDIRECT_URI", "http://127.0.0.1:8080/api/v1/spotify/callback")
+	t.Setenv("SPOTIFY_TOKEN_KEYS", "v2:"+strings.Repeat("ab", 32)+", v1:"+strings.Repeat("01", 32))
+}
+
+func TestSpotifyLinkDesactivadaPorDefecto(t *testing.T) {
+	setRequired(t)
+	for _, k := range []string{"SPOTIFY_LINK_CLIENT_ID", "SPOTIFY_LINK_CLIENT_SECRET", "SPOTIFY_LINK_REDIRECT_URI", "SPOTIFY_TOKEN_KEYS"} {
+		t.Setenv(k, "")
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.SpotifyLinkEnabled() {
+		t.Error("sin variables la vinculación debe quedar desactivada")
+	}
+}
+
+func TestSpotifyLinkCompleta(t *testing.T) {
+	setRequired(t)
+	setSpotifyLink(t)
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.SpotifyLinkEnabled() || len(cfg.SpotifyTokenKeys) != 2 {
+		t.Fatalf("config: %+v", cfg)
+	}
+	if k := cfg.SpotifyTokenKeys[0]; k.ID != "v2" || len(k.Key) != 32 || k.Key[0] != 0xab {
+		t.Errorf("la primera clave (la que cifra) debe ser v2: %+v", k)
+	}
+	for _, uri := range []string{"https://api.junkbox.app/api/v1/spotify/callback", "http://[::1]:8080/cb"} {
+		t.Setenv("SPOTIFY_LINK_REDIRECT_URI", uri)
+		if _, err := Load(""); err != nil {
+			t.Errorf("%s debe aceptarse: %v", uri, err)
+		}
+	}
+}
+
+func TestSpotifyLinkIncompletaOInvalida(t *testing.T) {
+	cases := map[string][2]string{
+		"sin secreto":          {"SPOTIFY_LINK_CLIENT_SECRET", ""},
+		"sin claves":           {"SPOTIFY_TOKEN_KEYS", ""},
+		"sin redirect":         {"SPOTIFY_LINK_REDIRECT_URI", ""},
+		"redirect localhost":   {"SPOTIFY_LINK_REDIRECT_URI", "http://localhost:8080/cb"},
+		"redirect http":        {"SPOTIFY_LINK_REDIRECT_URI", "http://api.junkbox.app/cb"},
+		"redirect relativa":    {"SPOTIFY_LINK_REDIRECT_URI", "/api/v1/spotify/callback"},
+		"clave corta":          {"SPOTIFY_TOKEN_KEYS", "v1:" + strings.Repeat("ab", 16)},
+		"clave sin id":         {"SPOTIFY_TOKEN_KEYS", strings.Repeat("ab", 32)},
+		"clave no hex":         {"SPOTIFY_TOKEN_KEYS", "v1:" + strings.Repeat("zz", 32)},
+		"id de clave repetido": {"SPOTIFY_TOKEN_KEYS", "v1:" + strings.Repeat("ab", 32) + ",v1:" + strings.Repeat("cd", 32)},
+		"id de clave inválido": {"SPOTIFY_TOKEN_KEYS", "V:1:" + strings.Repeat("ab", 32)},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			setRequired(t)
+			setSpotifyLink(t)
+			t.Setenv(c[0], c[1])
+			if _, err := Load(""); err == nil {
+				t.Fatalf("esperaba error con %s=%q", c[0], c[1])
+			}
+		})
+	}
+}

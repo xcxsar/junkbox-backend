@@ -33,7 +33,10 @@ type RouterOptions struct {
 	// Preferences expone las preferencias del usuario (PREF-01). Si es nil,
 	// esas rutas no se montan.
 	Preferences *PreferencesHandler
-	JWT         chimw.JWTValidator
+	// Spotify expone la vinculación de la cuenta de Spotify (SPOT-01). Si
+	// es nil, esas rutas no se montan.
+	Spotify *SpotifyHandler
+	JWT     chimw.JWTValidator
 	// Revocation comprueba la denylist y el corte global en cada petición
 	// autenticada. Si es nil, se omite la comprobación (tests).
 	Revocation chimw.TokenRevocation
@@ -71,6 +74,12 @@ func NewRouter(opts RouterOptions) http.Handler {
 			// Sin Bearer: el enlace del correo nuevo puede abrirse en otro
 			// dispositivo; se autentica con su token de un solo uso.
 			r.Post("/users/me/email/confirm", opts.Profile.ConfirmEmailChange)
+		}
+
+		if opts.Spotify != nil {
+			// Sin Bearer: Spotify redirige aquí el navegador; el usuario se
+			// identifica por el state de un solo uso.
+			r.Get("/spotify/callback", opts.Spotify.Callback)
 		}
 
 		// Endpoints protegidos (logout necesita el access token para
@@ -117,6 +126,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 			if opts.Preferences != nil {
 				r.Get("/users/me/preferences", opts.Preferences.Get)
 				r.Patch("/users/me/preferences", opts.Preferences.Update)
+			}
+			if opts.Spotify != nil {
+				r.Get("/spotify/link", opts.Spotify.Link)
+				r.Delete("/spotify/link", opts.Spotify.Unlink)
+				r.Get("/spotify/token", opts.Spotify.Token)
 			}
 			if opts.Social != nil {
 				r.Get("/feed", opts.Social.Feed)

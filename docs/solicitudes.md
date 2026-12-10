@@ -1147,3 +1147,97 @@ Formato completo en el README (endpoints 34 y 35).
   - `PATCH daily` y después `GET` → `daily`;
   - `monthly` → `400`;
   - el preflight `PATCH` desde el origen del frontend está permitido.
+
+---
+
+### SPOT-01 · Enlazar la cuenta de Spotify del usuario
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-09
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+El `MiniPlayer` (Figma `14296:15070` móvil, `14296:14858` escritorio) usa el Web Playback SDK, que necesita un token **del usuario** con Premium (scope `streaming`). El backend solo tenía credenciales de la app (Client Credentials). Se pidió:
+
+- `GET /api/v1/spotify/link` → `{ authorize_url }`;
+- `GET /api/v1/spotify/callback` que guarde los tokens cifrados y redirija a `{FRONTEND_URL}/configuracion`;
+- `GET /api/v1/spotify/token` → `{ access_token, expires_in }` (404 si no está vinculado);
+- `DELETE /api/v1/spotify/link`;
+- opcionalmente, `spotify` en `GET /auth/me`.
+
+La alternativa era PKCE en el navegador con los tokens en `localStorage`.
+
+#### Decisión
+
+Decisiones tomadas el 2026-12-08 y el 2026-12-09:
+
+| Tema | Decisión |
+| --- | --- |
+| Dónde | **En el backend**, no en el navegador: el enlace sirve en cualquier dispositivo y el `refresh_token` nunca llega al navegador |
+| Flujo | Authorization Code **con PKCE** y el secreto de la app; `show_dialog=true` para poder elegir otra cuenta al volver a vincular |
+| App de Spotify | Una aparte de la de búsqueda (`SPOTIFY_LINK_*` en `.env`) |
+| Scopes | `streaming user-read-private user-modify-playback-state user-read-playback-state`. Añadir uno más adelante obliga a vincular de nuevo |
+| Cifrado | AES-256-GCM con clave dedicada y rotable (`SPOTIFY_TOKEN_KEYS`); se cifran el access y el refresh token |
+| Cuenta por usuario | Una cuenta de Spotify solo puede estar vinculada a un usuario de Junkbox |
+| Volver a vincular | Permitido: reemplaza la vinculación anterior |
+| Cuentas Free | Se vinculan. El backend no sabe si la cuenta es Premium (ver "`product`" más abajo): lo detecta el SDK |
+| Renovación | En el servidor, cuando quedan menos de 5 minutos; también actualiza `display_name` |
+| Acceso revocado desde Spotify | Se borra la vinculación y `/token` responde 404 |
+| Spotify caído | 503 con `Retry-After` |
+| Límites | 5 URLs de vinculación pendientes por usuario; 30 peticiones de token por minuto |
+| Desvincular | 204 siempre; cerrar sesión o cambiar la contraseña **no** desvincula |
+| Perfil | `spotify: { display_name } \| null` en `/auth/me`, registro, login y `PATCH /users/me`, sin `linked` (redundante) ni `product` |
+| `product` | **No se expone** (decidido el 2026-12-09, tras la prueba manual): con la app en Development Mode Spotify no lo devuelve y siempre sería `null`. Se sigue guardando por si algún día llega; volver a exponerlo sería un campo nuevo, sin romper nada |
+| Sin configurar | Las rutas responden 503 |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 36 a 39 y el endpoint 5).
+
+| Endpoint | Respuesta |
+| --- | --- |
+| `GET /api/v1/spotify/link` (Bearer) | `200 { "authorize_url": "https://accounts.spotify.com/authorize?…" }` |
+| `GET /api/v1/spotify/callback` (sin Bearer, lo abre Spotify) | `302` a `{FRONTEND_URL}/configuracion?spotify=linked` o `?spotify=error&reason=…` |
+| `GET /api/v1/spotify/token` (Bearer) | `200 { "access_token": "…", "expires_in": 3412 }` · `404` no vinculado · `429` · `503` |
+| `DELETE /api/v1/spotify/link` (Bearer) | `204` |
+
+`reason` del callback:
+
+| `reason` | Qué pasó | Mensaje sugerido |
+| --- | --- | --- |
+| `denied` | El usuario canceló en Spotify | "No se vinculó tu cuenta" |
+| `expired` | El enlace venció (10 min) o ya se usó | "El enlace venció; inténtalo de nuevo" |
+| `already_linked` | Esa cuenta de Spotify ya está en otro usuario de Junkbox | "Esa cuenta de Spotify ya está vinculada a otro usuario" |
+| `not_allowed` | La app de Spotify está en Development Mode y la cuenta no está autorizada | "Tu cuenta de Spotify aún no tiene acceso" |
+| `failed` | Cualquier otro error | "No se pudo vincular; inténtalo más tarde" |
+
+`not_allowed` no estaba en la lista acordada: se añadió porque en Development Mode es el fallo más probable y el frontend no podría explicarlo con `failed`.
+
+#### Qué tiene que hacer el frontend
+
+1. **Vincular:** `GET /spotify/link` con Bearer y navegar a `authorize_url` (`window.location.assign`, no `fetch`).
+2. **Volver a Configuración:** leer `?spotify=` y `?reason=`, mostrar el mensaje y limpiar la URL. Después, refrescar `/auth/me`.
+3. **Mostrar el estado** con `user.spotify` (`null` = no vinculado). El backend no dice si la cuenta es Premium: con una cuenta vinculada, iniciar el SDK siempre. Si emite `account_error`, mostrar "El reproductor necesita Spotify Premium".
+4. **SDK:** en `getOAuthToken(cb)`, llamar a `GET /spotify/token` y pasar `access_token`. No guardar el token: pedirlo cuando el SDK lo pida.
+   - `404` → tratar como no vinculado (también ocurre si el usuario quitó el acceso desde Spotify).
+   - `503` o `429` → reintentar tras `Retry-After`.
+5. **Desvincular:** `DELETE /spotify/link` y refrescar `/auth/me`. Opcionalmente enlazar a spotify.com/account/apps para retirar el permiso del todo.
+
+Solo cambia `features/spotify/`, como preveía la solicitud.
+
+#### Pendiente / fuera de alcance
+
+- **Sin `product`.** `GET /v1/me` de una app en Development Mode solo devuelve `account_id`, `display_name`, `external_urls`, `href`, `id`, `images`, `type` y `uri`: no trae `product` (ni `country` ni `email`), aunque se pida `user-read-private`. Por eso se quitó del perfil. Se descartaron deducirlo con un endpoint de reproducción que responda `403 Premium required` (truco no documentado, con efectos en la reproducción) y que el frontend informe al backend el resultado del SDK (el backend no lo necesita).
+- Development Mode limita cuántas cuentas pueden vincularse (cada una se añade a mano en *User Management*). Para abrirlo a todos los usuarios hay que pedir la extensión de cuota a Spotify.
+- No se probó contra Spotify real que, al quitar el acceso desde spotify.com/account/apps, la renovación responda `invalid_grant`; está cubierto por pruebas con un Spotify simulado.
+
+#### Verificación
+
+- `go test -race ./...` y `make test-db`; migración probada en ambos sentidos (detalle en `implementacion.md` §18).
+- Prueba manual el 2026-12-09 con una cuenta Premium real y la app aparte en Development Mode, con un usuario temporal (borrado al terminar):
+  - `GET /spotify/link` → autorizar en Spotify → redirección a `/configuracion?spotify=linked`;
+  - `/auth/me` → `spotify: { display_name: "…", product: null }` (después se quitó `product`, ver arriba);
+  - `GET /spotify/token` → `200` con `Cache-Control: no-store` y `expires_in` ≈ 3580; Spotify acepta ese token en `/v1/me` y en `/v1/me/player/devices`;
+  - en la base, el access y el refresh token están cifrados (`v1:…`, sin el texto en claro);
+  - con el token a 2 minutos de vencer, 5 peticiones simultáneas devolvieron el mismo token nuevo (`expires_in` 3600), que Spotify acepta: la renovación con PKCE y secreto funciona;
+  - `DELETE /spotify/link` → `204` dos veces; después `/token` → `404` y `/auth/me` → `spotify: null`.

@@ -261,6 +261,27 @@ type SongMetadatum struct {
 	TrackNumber            sql.NullInt32   `json:"track_number"`
 }
 
+type SpotifyLink struct {
+	UserID          uuid.UUID      `json:"user_id"`
+	SpotifyUserID   string         `json:"spotify_user_id"`
+	DisplayName     sql.NullString `json:"display_name"`
+	Product         sql.NullString `json:"product"`
+	Scopes          string         `json:"scopes"`
+	AccessTokenEnc  string         `json:"access_token_enc"`
+	RefreshTokenEnc string         `json:"refresh_token_enc"`
+	ExpiresAt       time.Time      `json:"expires_at"`
+	LinkedAt        time.Time      `json:"linked_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+}
+
+type SpotifyOauthState struct {
+	StateHash       string    `json:"state_hash"`
+	UserID          uuid.UUID `json:"user_id"`
+	CodeVerifierEnc string    `json:"code_verifier_enc"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 type User struct {
 	ID                uuid.UUID    `json:"id"`
 	Username          string       `json:"username"`

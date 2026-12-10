@@ -3322,3 +3322,90 @@ Toda cuenta tiene avatar: si no elige uno, recibe el robot "bottts" de DiceBear 
   - `PATCH daily` y después `GET` → `daily`;
   - `monthly` → 400;
   - el preflight `PATCH` desde `http://localhost:5173` está permitido.
+
+---
+
+## 18. SPOT-01: Vinculación de la Cuenta de Spotify
+
+El reproductor del frontend usa el Web Playback SDK, que necesita un token **del usuario** (Premium, scope `streaming`). Hasta ahora el backend solo tenía el token de la app (Client Credentials, §4). SPOT-01 añade el flujo Authorization Code con PKCE, guarda los tokens cifrados y los renueva en el servidor. Contrato en el README (endpoints 36 a 39 y el campo `spotify` del perfil) y decisiones en [`docs/solicitudes.md` (SPOT-01)](docs/solicitudes.md).
+
+### 18.1 Flujo
+
+```
+Frontend ──GET /spotify/link (Bearer)──▶ Backend: state + code_verifier → spotify_oauth_states
+         ◀──────── { authorize_url } ───
+Navegador ─────────────────────────────▶ accounts.spotify.com/authorize (show_dialog=true)
+Spotify ──302 /spotify/callback?code&state──▶ Backend (sin Bearer):
+         consume el state → canjea code + verifier → GET /v1/me → upsert spotify_links
+Backend ──302 {FRONTEND_URL}/configuracion?spotify=linked | error&reason=…
+Frontend ──GET /spotify/token (Bearer)──▶ Backend: descifra; renueva si quedan < 5 min
+```
+
+- **El callback no lleva Bearer.** La autenticación viaja en `Authorization` y no hay cookies, así que el usuario solo se puede identificar por el `state`. Se guarda su SHA-256 (como en `user_email_tokens`) y se consume con `DELETE … RETURNING` antes de mirar el resultado: un `state` sirve una sola vez, incluso si el usuario canceló.
+- **PKCE además del secreto.** Es un cliente confidencial, así que PKCE es opcional, pero cuesta poco: un `code_verifier` de 64 bytes aleatorios, guardado cifrado y ligado al hash del `state`. El canje y la renovación envían Basic (`client_id:secret`) y `client_id` en el formulario.
+- **Límite de states:** antes de insertar uno, `PruneSpotifyOAuthStates` borra los vencidos del usuario y deja como mucho 4 vigentes (los más recientes). La purga horaria (`cmd/server.go`) borra los vencidos de todos.
+
+### 18.2 Esquema (`20261209000020_spotify_links.sql`)
+
+- `spotify_links (user_id PK → users ON DELETE CASCADE, spotify_user_id UNIQUE, display_name, product, scopes, access_token_enc, refresh_token_enc, expires_at, linked_at, updated_at)`. `UNIQUE(spotify_user_id)` impide vincular una cuenta de Spotify a dos usuarios. `UpsertSpotifyLink` hace `ON CONFLICT (user_id)`, así que volver a vincular reemplaza, y la otra violación (`23505`) se traduce a `ErrSpotifyAccountTaken`. `display_name` y `product` admiten `NULL` porque `/v1/me` puede omitirlos. `product` se guarda pero no se expone (ver 18.7).
+- `spotify_oauth_states (state_hash PK, user_id → users ON DELETE CASCADE, code_verifier_enc, expires_at, created_at)`.
+
+### 18.3 Cifrado
+
+`security.TokenCipher`: AES-256-GCM con nonce aleatorio. El valor guardado es `"<id de clave>:" + base64url(nonce‖ciphertext)`. `SPOTIFY_TOKEN_KEYS` es una lista `id:hex`: la primera clave cifra y todas descifran, así que para rotar se antepone una nueva y la vieja se retira cuando ya no queden valores suyos (cada renovación vuelve a cifrar con la actual, así que en una hora de uso se migran los usuarios activos). El AAD liga cada valor a su fila y columna (`spotify_links:<user_id>:access|refresh`; el verifier, al hash del state): un valor copiado a otra fila no se descifra.
+
+### 18.4 Renovación
+
+`SpotifyLinkService.Token`:
+
+1. Limitador en memoria por usuario (`golang.org/x/time/rate`, 30 por minuto con ráfaga de 30). Hay una sola instancia, así que no hace falta compartir el contador. Los limitadores inactivos se descartan cuando el mapa pasa de 1024 entradas.
+2. Lectura sin bloqueo: si al token le quedan más de 5 minutos, se descifra y se entrega.
+3. Si no, `singleflight` por usuario (las pestañas simultáneas comparten una renovación) y, dentro, `SpotifyLinkTx.WithLockedLink` (`SELECT … FOR UPDATE`). Con la fila bloqueada se vuelve a comprobar el vencimiento, por si otra vía ya renovó. La renovación corre con `context.WithoutCancel` y 20 s de timeout, para que la cancelación de la primera petición no haga fallar a las que comparten el resultado.
+4. Al renovar: si Spotify no devuelve `refresh_token` o `scope`, se conservan los anteriores. Se aprovecha para releer `/v1/me` y actualizar `display_name` (y `product`, aunque en Development Mode no llega); si falla, se conservan los anteriores sin impedir el token.
+5. `invalid_grant` → el usuario quitó el acceso: se borra la vinculación (la transacción se confirma) y se responde 404.
+6. Error temporal (red, 429, 5xx → `*domain.SpotifyUnavailableError`): si el token actual aún dura más de 30 s se entrega ese; si no, 503 con el `Retry-After` de Spotify o 5 s.
+
+### 18.5 Código
+
+| Capa | Archivo |
+|---|---|
+| Configuración | `config/config.go` (`SpotifyLink*`, `SpotifyTokenKeys`, `validateSpotifyLink`, `parseEncryptionKeys`) |
+| Esquema y queries | `db/migrations/20261209000020_spotify_links.sql`, `db/queries/spotify.sql` |
+| Dominio | `domain/spotify.go`; `UserProfile.Spotify` en `domain/user.go` |
+| Puertos | `ports/spotify_ports.go` (`TokenCipher`, `SpotifyUserAuth`, `SpotifyLinkStore`, `SpotifyLinkSummaryStore`, `SpotifyLinkTx`) |
+| Servicio | `services/spotify_link_service.go`; `SetSpotifyLinks` en `AuthService` y `ProfileService` |
+| Adaptadores | `security/cipher.go`, `spotify/user_auth.go` (`UserAuthClient`, `UserScopes`), `postgres/spotify_link_tx.go`, `http/handlers_spotify.go`; rutas en `router.go` (`RouterOptions.Spotify`; el callback fuera del grupo protegido) |
+
+El perfil se completa con una consulta aparte por PK (`GetSpotifyLinkSummary`) en lugar de un `LEFT JOIN`, para no cambiar el tipo `sqlc.User` que devuelven `GetUserByID`, `GetUserByEmail` y `UpdateUserProfile` y que usa medio servicio. Se hace en login, `/auth/me` y `PATCH /users/me`; el registro siempre devuelve `null`. `POST /auth/refresh` y `/auth/password/change` no devuelven perfil.
+
+### 18.6 Decisiones
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Dónde vive el enlace | Backend | PKCE en el navegador con `localStorage` (no sobrevive a otro dispositivo; tokens expuestos a XSS) |
+| App de Spotify | Una aparte (`SPOTIFY_LINK_*`) | La misma de Client Credentials |
+| Scopes | `streaming user-read-private user-modify-playback-state user-read-playback-state` | Solo `streaming` (sin `product` ni reproducir en el dispositivo del SDK) |
+| Sin configurar | Rutas montadas que responden 503 | No montarlas (404 indistinguible de "no vinculado") |
+| Clave | Dedicada, con id y rotación | Derivada de `JWT_SECRET` |
+| Qué se cifra | Access, refresh y verifier | Solo el refresh |
+| Cuenta por usuario | `UNIQUE(spotify_user_id)` | Permitir compartirla |
+| States | Tabla con hash | Mapa en memoria; state firmado con HMAC |
+| Cuentas Free | Se guardan; el SDK detecta si no son Premium | Rechazarlas en el callback |
+| `product` en el perfil | No se expone (siempre sería `null` en Development Mode) | Dejarlo nullable; deducirlo con un `403 Premium required`; que lo informe el frontend |
+| `invalid_grant` | Borrar y 404 | 409 `relink_required` |
+| Spotify caído | 503 + `Retry-After` (o el token actual si aún dura) | 502 |
+| Desvincular | 204 idempotente; solo borrado local | 404 sin vinculación |
+| Logout global / cambio de contraseña | No desvinculan | Desvincular |
+
+### 18.7 Verificación
+
+- `go test -race ./...`:
+  - `config_test.go`: las cuatro variables juntas, URIs de redirección (localhost, http no loopback, relativa) y formato de claves.
+  - `cipher_test.go`: ida y vuelta, otro AAD, manipulación y rotación.
+  - `user_auth_test.go`: URL de autorización, PKCE S256 contra un `httptest.Server`, conservación del refresh, `invalid_grant`, 403 de `/v1/me` y errores temporales con `Retry-After`.
+  - `spotify_link_service_test.go`: flujo completo, states vencidos y reusados, cancelación, cuenta ajena, cuenta Free, renovación, rotación, revocación, Spotify caído con y sin token vigente, 10 renovaciones simultáneas → 1 llamada a Spotify y límite de 30 por minuto.
+  - `handlers_spotify_test.go`: Bearer obligatorio salvo en el callback, redirecciones, `Cache-Control: no-store`, 404/204/503 y `Retry-After`.
+- `make test-db`: `TestSpotifyLinksContraPostgres` (prune de states, consumo único, upsert, `UNIQUE`, `FOR UPDATE` con commit y rollback, cascada).
+- Migración probada en ambos sentidos.
+- Prueba manual el 2026-12-09 con una cuenta Premium real (detalle en `docs/solicitudes.md`): vinculación, token aceptado por Spotify, tokens cifrados en la base, renovación real con 5 peticiones simultáneas (un solo token nuevo) y desvinculación.
+- **Hallazgo:** con la app en Development Mode, `/v1/me` no devuelve `product` (ni `country` ni `email`). Por eso `UserProfile.spotify` quedó como `{ display_name }`: `GetSpotifyLinkSummary` solo lee `display_name`, y `product` se sigue guardando en `spotify_links` por si Spotify lo devuelve algún día. El frontend detecta Premium con el evento `account_error` del SDK.

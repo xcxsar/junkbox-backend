@@ -112,6 +112,7 @@ cp .env.template .env
 - `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL`: vigencia de los tokens en formato de duración Go (por defecto `15m` y `168h`).
 - `HTTP_ADDR`: dirección de escucha del servidor (por defecto `:8080`; también se puede pasar `--addr`).
 - `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` (opcionales; se definen las dos o ninguna): credenciales de la app en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), usadas con el flujo OAuth2 Client Credentials. Sin ellas, la búsqueda solo consulta el catálogo local.
+- `SPOTIFY_LINK_CLIENT_ID` / `SPOTIFY_LINK_CLIENT_SECRET` / `SPOTIFY_LINK_REDIRECT_URI` / `SPOTIFY_TOKEN_KEYS` (opcionales; las cuatro o ninguna): vinculación de la cuenta de Spotify del usuario para el Web Playback SDK (SPOT-01, endpoints 36 a 39). Es una app de Spotify aparte, con `SPOTIFY_LINK_REDIRECT_URI` registrada tal cual en su panel (en local `http://127.0.0.1:8080/api/v1/spotify/callback`; Spotify no acepta `localhost`) y, en Development Mode, cada cuenta añadida en *User Management*. `SPOTIFY_TOKEN_KEYS` son claves AES-256 `id:hex` (`echo "v1:$(openssl rand -hex 32)"`) que cifran los tokens guardados; la primera cifra y todas descifran. Sin estas variables, esas rutas responden `503`.
 - `FREQBLOG_API_KEY` (opcional): clave de [FreqBlog](https://freqblog.com), de donde salen los audio features de las canciones importadas desde Spotify. Spotify cerró `/v1/audio-features` para apps nuevas en noviembre de 2024. Sin la clave, esas canciones quedan sin embedding (`pending_embedding: true`). El plan gratuito incluye 1.000 canciones resueltas al mes.
 - `SEARCH_FALLBACK_THRESHOLD` (opcional, por defecto `0.8`): puntaje mínimo (`strict_word_similarity`, mayor que 0 y hasta 1) del mejor resultado local para no consultar Spotify.
 - `SEARCH_ENRICH_BUDGET` (opcional, por defecto `2s`): cuánto espera la búsqueda a Spotify para completar las imágenes de artista y las portadas que faltan. Lo que no termina a tiempo lo completa un worker en segundo plano.
@@ -523,9 +524,12 @@ curl -i -X GET http://localhost:8080/api/v1/auth/me \
   "display_name": "César David Beltrán Loredo",
   "avatar_url": "https://api.dicebear.com/7.x/bottts/svg?seed=cesar",
   "email_verified": true,
-  "created_at": "2026-10-27T00:00:00Z"
+  "created_at": "2026-10-27T00:00:00Z",
+  "spotify": { "display_name": "César" }
 }
 ```
+
+- `spotify`: la cuenta de Spotify vinculada (SPOT-01), o `null` si no hay. `display_name` puede ser `null` si Spotify no lo da. **No dice si la cuenta es Premium:** con la app de Spotify en Development Mode, Spotify no devuelve ese dato. Para saberlo se inicia el Web Playback SDK y se escucha su evento `account_error`. El mismo campo sale en el `user` de registro y login y en `PATCH /users/me`.
 
 ---
 
@@ -1561,6 +1565,67 @@ curl -s -X PATCH http://localhost:8080/api/v1/users/me/preferences \
 **Errores:**
 - `400 Bad Request`: un valor fuera de la lista, `null`, algo que no es texto o un campo desconocido. Para volver al valor por defecto se envía `"weekly"`.
 - `401 Unauthorized`: sin token.
+
+---
+
+#### 36. Vincular Spotify (`GET /api/v1/spotify/link`)
+Inicia la vinculación de la cuenta de Spotify del usuario (SPOT-01, Authorization Code con PKCE). Devuelve la URL de consentimiento de Spotify; el frontend navega a ella (no con `fetch`). Cada URL vale 10 minutos y una sola vez; como mucho hay 5 pendientes por usuario (pedir una más descarta la más antigua). Si ya hay una cuenta vinculada, completar el flujo la reemplaza.
+
+```bash
+curl -s http://localhost:8080/api/v1/spotify/link \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{ "authorize_url": "https://accounts.spotify.com/authorize?client_id=…&response_type=code&redirect_uri=…&scope=streaming+user-read-private+user-modify-playback-state+user-read-playback-state&state=…&code_challenge_method=S256&code_challenge=…&show_dialog=true" }
+```
+
+**Errores:** `401` sin token · `503` si la vinculación no está configurada en el servidor.
+
+---
+
+#### 37. Callback de Spotify (`GET /api/v1/spotify/callback`)
+Pública: la abre el navegador cuando Spotify redirige tras el consentimiento, sin `Authorization`. El usuario se identifica por el `state`. Siempre responde `302` a `{FRONTEND_URL}/configuracion` con el resultado:
+
+| Resultado | Redirección |
+| --- | --- |
+| Vinculada | `?spotify=linked` |
+| El usuario canceló en Spotify | `?spotify=error&reason=denied` |
+| `state` desconocido, usado o vencido (más de 10 min) | `?spotify=error&reason=expired` |
+| La cuenta de Spotify ya está vinculada a otro usuario | `?spotify=error&reason=already_linked` |
+| La cuenta no está en *User Management* de la app (Development Mode) | `?spotify=error&reason=not_allowed` |
+| Cualquier otro fallo (o vinculación sin configurar) | `?spotify=error&reason=failed` |
+
+Las cuentas Free **sí** se vinculan: el backend no puede distinguirlas (Spotify no informa el producto en Development Mode). El reproductor las detecta con el evento `account_error` del SDK.
+
+---
+
+#### 38. Token de Spotify (`GET /api/v1/spotify/token`)
+Devuelve un access token del usuario para el Web Playback SDK (`getOAuthToken`). El servidor lo renueva si le quedan menos de 5 minutos, así que `expires_in` suele ser de entre 5 y 60 minutos. Límite: 30 peticiones por minuto por usuario.
+
+```bash
+curl -s http://localhost:8080/api/v1/spotify/token \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`, `Cache-Control: no-store`):**
+```json
+{ "access_token": "BQD…", "expires_in": 3412 }
+```
+
+**Errores:**
+- `401` sin token.
+- `404`: no hay cuenta vinculada. También si el usuario quitó el acceso desde su cuenta de Spotify: la vinculación se borra y hay que vincular de nuevo.
+- `429` con `Retry-After`: más de 30 peticiones por minuto.
+- `503` con `Retry-After`: Spotify no responde (si el token actual aún dura más de 30 s se entrega ese en lugar del error), o la vinculación no está configurada.
+
+---
+
+#### 39. Desvincular Spotify (`DELETE /api/v1/spotify/link`)
+Borra la vinculación y los tokens guardados. Responde `204 No Content` también si no había cuenta vinculada. Spotify no tiene un endpoint para revocar tokens: para retirar el permiso del todo, el usuario lo quita en [spotify.com/account/apps](https://www.spotify.com/account/apps/).
+
+**Errores:** `401` sin token · `503` si la vinculación no está configurada.
 
 ---
 

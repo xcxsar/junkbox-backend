@@ -27,6 +27,14 @@ type ProfileService struct {
 	// cooldown es el tiempo mínimo entre dos cambios de username; 0 lo
 	// desactiva. El primer cambio siempre se permite.
 	cooldown time.Duration
+	// spotifyLinks completa UserProfile.spotify (SPOT-01); nil = siempre null.
+	spotifyLinks ports.SpotifyLinkSummaryStore
+}
+
+// SetSpotifyLinks hace que el perfil devuelto incluya la cuenta de Spotify
+// vinculada (SPOT-01).
+func (s *ProfileService) SetSpotifyLinks(store ports.SpotifyLinkSummaryStore) {
+	s.spotifyLinks = store
 }
 
 // NewProfileService crea el servicio. Un cooldown negativo se trata como 0.
@@ -89,6 +97,9 @@ func (s *ProfileService) Update(ctx context.Context, userID uuid.UUID, in Profil
 		return nil, fmt.Errorf("perfil: actualizar: %w", err)
 	}
 	profile := profileFromUser(user)
+	if profile.Spotify, err = SpotifyProfileFor(ctx, s.spotifyLinks, user.ID); err != nil {
+		return nil, err
+	}
 	return &profile, nil
 }
 

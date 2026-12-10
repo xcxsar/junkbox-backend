@@ -1,5 +1,6 @@
 // Package spotify implementa ports.MusicProvider sobre la Web API de
-// Spotify con el flujo OAuth2 Client Credentials.
+// Spotify con el flujo OAuth2 Client Credentials, y ports.SpotifyUserAuth
+// (SPOT-01) con Authorization Code y PKCE para la cuenta del usuario.
 package spotify
 
 import (
@@ -354,7 +355,13 @@ func (c *Client) invalidateToken() {
 }
 
 func (c *Client) do(req *http.Request) ([]byte, error) {
-	resp, err := c.http.Do(req)
+	return doRequest(c.http, req)
+}
+
+// doRequest ejecuta la petición y devuelve el cuerpo de un 200; cualquier
+// otro estado es un *APIError (con Retry-After si Spotify lo envía).
+func doRequest(httpClient *http.Client, req *http.Request) ([]byte, error) {
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("spotify: %w", err)
 	}

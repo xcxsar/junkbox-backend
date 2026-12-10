@@ -29,3 +29,8 @@ type ConfirmEmailChangeRequest struct {
 type UpdatePreferencesRequest struct {
 	RecommendationFrequency json.RawMessage `json:"recommendation_frequency"`
 }
+
+// SpotifyLinkResponse es la respuesta de GET /api/v1/spotify/link (SPOT-01).
+type SpotifyLinkResponse struct {
+	AuthorizeURL string `json:"authorize_url"`
+}

@@ -64,6 +64,8 @@ type UserProfile struct {
 	AvatarURL     string    `json:"avatar_url"`
 	EmailVerified bool      `json:"email_verified"`
 	CreatedAt     time.Time `json:"created_at"`
+	// Spotify es la cuenta de Spotify vinculada (SPOT-01); null si no hay.
+	Spotify *SpotifyProfile `json:"spotify"`
 }
 
 // TokenPair es la respuesta de register/login/refresh.

@@ -3,10 +3,12 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/mail"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +34,18 @@ type Config struct {
 	// Client Credentials. Opcionales: sin ellas la búsqueda es solo local.
 	SpotifyClientID     string
 	SpotifyClientSecret string
+	// SpotifyLink* configuran la vinculación de la cuenta de Spotify del
+	// usuario (SPOT-01, Authorization Code con PKCE) con una app de Spotify
+	// aparte de la de Client Credentials. Opcionales, pero van las cuatro
+	// juntas: sin ellas las rutas /spotify/* responden 503.
+	SpotifyLinkClientID     string
+	SpotifyLinkClientSecret string
+	// SpotifyLinkRedirectURI es la URL pública de GET /api/v1/spotify/callback,
+	// registrada tal cual en el panel de Spotify.
+	SpotifyLinkRedirectURI string
+	// SpotifyTokenKeys son las claves AES-256 que cifran los tokens de
+	// Spotify guardados. La primera cifra; todas descifran (rotación).
+	SpotifyTokenKeys []EncryptionKey
 	// FreqBlogAPIKey es la clave de FreqBlog para obtener audio features.
 	// Opcional: sin ella no arranca el worker de embeddings.
 	FreqBlogAPIKey string
@@ -85,6 +99,13 @@ type Config struct {
 	SMTPTLS string
 }
 
+// EncryptionKey es una clave de cifrado con su identificador, que se guarda
+// junto a cada valor cifrado para saber con qué clave descifrarlo.
+type EncryptionKey struct {
+	ID  string
+	Key []byte
+}
+
 // Drivers de correo admitidos en MAIL_DRIVER.
 const (
 	MailDriverLog  = "log"
@@ -94,6 +115,12 @@ const (
 // SpotifyEnabled indica si hay credenciales de Spotify.
 func (c *Config) SpotifyEnabled() bool {
 	return c.SpotifyClientID != "" && c.SpotifyClientSecret != ""
+}
+
+// SpotifyLinkEnabled indica si la vinculación de cuentas de Spotify
+// (SPOT-01) está configurada.
+func (c *Config) SpotifyLinkEnabled() bool {
+	return c.SpotifyLinkClientID != ""
 }
 
 // Load lee la configuración del entorno. Si envFile no está vacío, carga
@@ -114,6 +141,10 @@ func Load(envFile string) (*Config, error) {
 		SpotifyClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
 		FreqBlogAPIKey:      os.Getenv("FREQBLOG_API_KEY"),
+
+		SpotifyLinkClientID:     os.Getenv("SPOTIFY_LINK_CLIENT_ID"),
+		SpotifyLinkClientSecret: os.Getenv("SPOTIFY_LINK_CLIENT_SECRET"),
+		SpotifyLinkRedirectURI:  os.Getenv("SPOTIFY_LINK_REDIRECT_URI"),
 
 		CORSAllowedOrigins:  listOr("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 		TermsVersion:        strings.TrimSpace(envOr("TERMS_VERSION", "2026-11-12")),
@@ -179,6 +210,12 @@ func Load(envFile string) (*Config, error) {
 	}
 	cfg.EmailVerificationTTL = verifyTTL
 
+	tokenKeys, err := parseEncryptionKeys("SPOTIFY_TOKEN_KEYS")
+	if err != nil {
+		return nil, err
+	}
+	cfg.SpotifyTokenKeys = tokenKeys
+
 	smtpPort, err := intOr("SMTP_PORT", 587)
 	if err != nil {
 		return nil, err
@@ -206,6 +243,9 @@ func (c *Config) validate() error {
 	}
 	if (c.SpotifyClientID == "") != (c.SpotifyClientSecret == "") {
 		return fmt.Errorf("config: SPOTIFY_CLIENT_ID y SPOTIFY_CLIENT_SECRET deben definirse juntos")
+	}
+	if err := c.validateSpotifyLink(); err != nil {
+		return err
 	}
 	if c.SearchFallbackThreshold <= 0 || c.SearchFallbackThreshold > 1 {
 		return fmt.Errorf("config: SEARCH_FALLBACK_THRESHOLD debe estar en (0, 1]")
@@ -236,6 +276,71 @@ func (c *Config) validate() error {
 		}
 	}
 	return c.validateMail()
+}
+
+// validateSpotifyLink exige las cuatro variables de SPOT-01 juntas o
+// ninguna, y una URI de redirección que Spotify acepte.
+func (c *Config) validateSpotifyLink() error {
+	set := 0
+	for _, present := range []bool{c.SpotifyLinkClientID != "", c.SpotifyLinkClientSecret != "", c.SpotifyLinkRedirectURI != "", len(c.SpotifyTokenKeys) > 0} {
+		if present {
+			set++
+		}
+	}
+	if set == 0 {
+		return nil
+	}
+	if set != 4 {
+		return fmt.Errorf("config: SPOTIFY_LINK_CLIENT_ID, SPOTIFY_LINK_CLIENT_SECRET, SPOTIFY_LINK_REDIRECT_URI y SPOTIFY_TOKEN_KEYS deben definirse juntas")
+	}
+	if !validRedirectURI(c.SpotifyLinkRedirectURI) {
+		return fmt.Errorf("config: SPOTIFY_LINK_REDIRECT_URI inválida (%q): se espera https://host/ruta, o http://127.0.0.1[:puerto]/ruta en local (Spotify no acepta localhost)", c.SpotifyLinkRedirectURI)
+	}
+	return nil
+}
+
+// validRedirectURI acepta una URL https absoluta, o http solo en una
+// dirección de loopback (127.0.0.1 o [::1]), como exige Spotify. Spotify
+// rechaza "localhost".
+func validRedirectURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	host := u.Hostname()
+	switch u.Scheme {
+	case "https":
+		return host != "localhost"
+	case "http":
+		return host == "127.0.0.1" || host == "::1"
+	}
+	return false
+}
+
+// encryptionKeyID: identificador corto de una clave (se guarda en cada valor).
+var encryptionKeyID = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+// parseEncryptionKeys lee una lista "id:hex,id:hex" de claves AES-256 (32
+// bytes en hex, p. ej. de `openssl rand -hex 32`). Vacía devuelve nil.
+func parseEncryptionKeys(key string) ([]EncryptionKey, error) {
+	var keys []EncryptionKey
+	seen := map[string]bool{}
+	for _, item := range listOr(key, nil) {
+		id, hexKey, ok := strings.Cut(item, ":")
+		if !ok || !encryptionKeyID.MatchString(id) {
+			return nil, fmt.Errorf("config: %s: cada clave debe tener la forma id:hex, con un id de 1 a 16 letras minúsculas o números (p. ej. v1:<64 hex>)", key)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("config: %s: el id de clave %q está repetido", key, id)
+		}
+		raw, err := hex.DecodeString(hexKey)
+		if err != nil || len(raw) != 32 {
+			return nil, fmt.Errorf("config: %s: la clave %q debe ser de 32 bytes en hex (64 caracteres; openssl rand -hex 32)", key, id)
+		}
+		seen[id] = true
+		keys = append(keys, EncryptionKey{ID: id, Key: raw})
+	}
+	return keys, nil
 }
 
 // validateMail comprueba la configuración de los correos de cuenta.

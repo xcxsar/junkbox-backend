@@ -26,6 +26,9 @@ type Querier interface {
 	// ConsumeEmailToken marca el token como usado solo si sigue vigente; al ser
 	// un único UPDATE, dos peticiones concurrentes no pueden consumirlo dos veces.
 	ConsumeEmailToken(ctx context.Context, arg ConsumeEmailTokenParams) (uuid.UUID, error)
+	// ConsumeSpotifyOAuthState borra el state y lo devuelve (un solo uso),
+	// también si ya venció: el servicio distingue el vencido del desconocido.
+	ConsumeSpotifyOAuthState(ctx context.Context, stateHash string) (ConsumeSpotifyOAuthStateRow, error)
 	CountRecentEmailTokens(ctx context.Context, arg CountRecentEmailTokensParams) (int64, error)
 	// CountRecentPasswordAttempts devuelve los intentos fallidos de la última
 	// hora y el más antiguo de ellos (NOW() si no hay), que marca cuándo vuelve
@@ -56,6 +59,7 @@ type Querier interface {
 	DeletePasswordAttempts(ctx context.Context, userID uuid.UUID) error
 	DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
+	DeleteSpotifyLink(ctx context.Context, userID uuid.UUID) error
 	DeleteSuggestions(ctx context.Context) error
 	// Sugerencias de usuarios (HOME-05). El cálculo por lotes reconstruye las
 	// dos tablas dentro de una transacción (postgres.SuggestionStore):
@@ -103,6 +107,14 @@ type Querier interface {
 	GetReviewLikesCount(ctx context.Context, id uuid.UUID) (int32, error)
 	GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSongByTrackID(ctx context.Context, trackID sql.NullString) (GetSongByTrackIDRow, error)
+	GetSpotifyLink(ctx context.Context, userID uuid.UUID) (SpotifyLink, error)
+	// GetSpotifyLinkForUpdate bloquea la fila durante la renovación del token
+	// para que dos peticiones no renueven a la vez.
+	GetSpotifyLinkForUpdate(ctx context.Context, userID uuid.UUID) (SpotifyLink, error)
+	// GetSpotifyLinkSummary es lo que se expone en el perfil (UserProfile.spotify).
+	// product no se expone: con la app en Development Mode Spotify no lo
+	// devuelve (SPOT-01); se sigue guardando por si llega a devolverlo.
+	GetSpotifyLinkSummary(ctx context.Context, userID uuid.UUID) (sql.NullString, error)
 	// GetTrack acepta el id local o el track_id de Spotify; el otro se pasa
 	// vacío (0 / '') para que solo coincida uno de los dos índices.
 	GetTrack(ctx context.Context, arg GetTrackParams) (GetTrackRow, error)
@@ -119,6 +131,7 @@ type Querier interface {
 	InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error
 	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
+	InsertSpotifyOAuthState(ctx context.Context, arg InsertSpotifyOAuthStateParams) error
 	// InsertSuggestions arma, para cada usuario, hasta max_per_user
 	// sugerencias: primero quienes comparten artistas que les gustan (más
 	// artistas en común = más arriba; desempate por similitud acústica) y luego
@@ -207,8 +220,13 @@ type Querier interface {
 	MarkEmbeddingAttemptFailed(ctx context.Context, arg MarkEmbeddingAttemptFailedParams) error
 	// give_up (la canción ya no existe en Spotify) agota los intentos.
 	MarkSongLinkFailed(ctx context.Context, arg MarkSongLinkFailedParams) error
+	// PruneSpotifyOAuthStates deja al usuario como mucho keep states vigentes
+	// (los más recientes) y borra sus vencidos. Se llama antes de insertar uno
+	// nuevo con keep = límite - 1.
+	PruneSpotifyOAuthStates(ctx context.Context, arg PruneSpotifyOAuthStatesParams) error
 	PurgeExpiredEmailTokens(ctx context.Context) (int64, error)
 	PurgeExpiredRevokedTokens(ctx context.Context) (int64, error)
+	PurgeExpiredSpotifyOAuthStates(ctx context.Context) (int64, error)
 	// PurgeOldOutbox borra los correos ya resueltos: contienen enlaces con token.
 	PurgeOldOutbox(ctx context.Context) (int64, error)
 	PurgeOldPasswordAttempts(ctx context.Context) (int64, error)
@@ -270,6 +288,7 @@ type Querier interface {
 	UpdateComment(ctx context.Context, arg UpdateCommentParams) (int64, error)
 	UpdateReview(ctx context.Context, arg UpdateReviewParams) (int64, error)
 	UpdateSongAudioFeaturesAndEmbedding(ctx context.Context, arg UpdateSongAudioFeaturesAndEmbeddingParams) (int64, error)
+	UpdateSpotifyLinkTokens(ctx context.Context, arg UpdateSpotifyLinkTokensParams) error
 	UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error
 	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error
 	// UpdateUserProfile (USER-01) aplica solo los campos enviados: display_name
@@ -296,6 +315,10 @@ type Querier interface {
 	// inserted distingue alta (201) de actualización (200): xmax = 0 solo en la
 	// versión de fila recién insertada.
 	UpsertSongRating(ctx context.Context, arg UpsertSongRatingParams) (UpsertSongRatingRow, error)
+	// UpsertSpotifyLink crea o reemplaza la vinculación del usuario. Si la
+	// cuenta de Spotify ya está vinculada a otro usuario falla con
+	// unique_violation (spotify_links_spotify_user_id_key).
+	UpsertSpotifyLink(ctx context.Context, arg UpsertSpotifyLinkParams) error
 	// UpsertUserPreferences (PATCH parcial): crea la fila con los defaults de la
 	// tabla si no existe y aplica solo las preferencias enviadas (NULL = no
 	// cambiar).

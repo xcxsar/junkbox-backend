@@ -195,6 +195,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	var (
 		validation *domain.ValidationError
 		rateLimit  *domain.RateLimitError
+		spotify    *domain.SpotifyUnavailableError
 	)
 	switch {
 	case errors.As(err, &validation):
@@ -228,6 +229,17 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "no puedes modificar un recurso de otro usuario")
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no encontrado")
+	case errors.Is(err, domain.ErrSpotifyLinkDisabled):
+		writeError(w, http.StatusServiceUnavailable, "la vinculación con Spotify no está disponible en este servidor")
+	case errors.As(err, &spotify):
+		// Spotify no respondió: se reintenta cuando indicó, o en 5 s.
+		secs := int(math.Ceil(spotify.RetryAfter.Seconds()))
+		if secs <= 0 {
+			secs = 5
+		}
+		log.Printf("spotify no disponible: %v", err)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusServiceUnavailable, "Spotify no responde; vuelve a intentarlo en unos segundos")
 	case errors.Is(err, domain.ErrMusicProviderUnavailable):
 		writeError(w, http.StatusBadGateway, "servicio de música no disponible")
 	default:
