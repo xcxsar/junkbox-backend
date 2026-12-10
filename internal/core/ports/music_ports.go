@@ -31,6 +31,10 @@ type CatalogStore interface {
 	// diferida por la sincronización completa (CAT-01). sql.ErrNoRows si no
 	// estaba diferida.
 	UndeferSongEmbedding(ctx context.Context, id int32) (sqlc.UndeferSongEmbeddingRow, error)
+	// Reparto de votos por media estrella de un objetivo (RATE-01).
+	GetSongRatingDistribution(ctx context.Context, songID sql.NullInt32) ([]sqlc.GetSongRatingDistributionRow, error)
+	GetAlbumRatingDistribution(ctx context.Context, albumID *uuid.UUID) ([]sqlc.GetAlbumRatingDistributionRow, error)
+	GetArtistRatingDistribution(ctx context.Context, artistID *uuid.UUID) ([]sqlc.GetArtistRatingDistributionRow, error)
 }
 
 // ArtistResolveStore son las queries para resolver el spotify_id de un

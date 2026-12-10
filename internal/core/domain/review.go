@@ -61,7 +61,15 @@ type TargetRef struct {
 type RatingStats struct {
 	Count   int32    `json:"count"`
 	Average *float64 `json:"average"`
+	// Distribution son los votos por media estrella (RATE-01), solo en el
+	// detalle de canción, álbum y artista: siempre las 10 claves
+	// ("0.5" … "5"), con 0 si no hay votos. Cómo agruparlas para mostrarlas
+	// lo decide el frontend.
+	Distribution map[string]int32 `json:"distribution,omitempty"`
 }
+
+// RatingScores son los puntajes posibles, de 0.5 a 5.0 en pasos de 0.5.
+var RatingScores = []float64{0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5}
 
 // Rating es el voto de un usuario sobre un objetivo (0.5 a 5.0).
 type Rating struct {

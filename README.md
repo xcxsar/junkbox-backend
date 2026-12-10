@@ -643,7 +643,7 @@ La búsqueda ignora tildes en los tres tipos ("Zoe" encuentra a Zoé, "Beyonce" 
 
 Si Spotify falla o no está configurado, responde los resultados locales que haya. Hay dos casos sin resultados locales: si Spotify no está configurado, responde `200` con `results: []`; si está configurado y falla, responde `502` (`servicio de música no disponible`).
 
-Cada resultado (canción, artista o álbum) trae `ratings: { count, average }` con las calificaciones de JunkBox. `average` es `null` si nadie lo ha calificado. Lo mismo aplica a los listados de la discografía (13.1 y 13.2), a las pistas del álbum (14) y a las canciones de Inicio (23). Los resúmenes de las reseñas (`target.summary`) no lo traen.
+Cada resultado (canción, artista o álbum) trae `ratings: { count, average }` con las calificaciones de JunkBox. `average` es `null` si nadie lo ha calificado. Lo mismo aplica a los listados de la discografía (13.1 y 13.2), a las pistas del álbum (14) y a las canciones de Inicio (23). Los resúmenes de las reseñas (`target.summary`) no lo traen. El reparto por estrellas (`distribution`) solo va en los detalles (12, 13 y 14).
 
 Cada canción trae `album_image_url` (portada) y `artist_image_url`, y cada artista su `image_url`. Si faltan en el catálogo, la búsqueda las pide a Spotify antes de responder, en paralelo y con un tope de `SEARCH_ENRICH_BUDGET` (2 s):
 - los artistas que llegaron "simplificados" (sin imagen) se completan con `GET /v1/artists/{id}`;
@@ -737,6 +737,14 @@ Devuelve los metadatos completos de una canción: atributos acústicos, imágene
 
 El parámetro `{id}` puede ser el ID de Spotify o el ID entero local. `audio_features` es `null` mientras la canción no tenga ninguno. `ratings` resume las calificaciones de los usuarios: `average` es `null` mientras no haya votos (ver endpoint 15).
 
+En los tres detalles (canción, artista y álbum), `ratings.distribution` es el reparto de votos por media estrella (RATE-01):
+
+- Trae **siempre las 10 claves**, de `"0.5"` a `"5"`, con `0` si no hay votos en esa media estrella. Las claves van sin decimales sobrantes: `"5"`, `"4.5"`, `"1"`, `"0.5"`.
+- Son conteos, no porcentajes. `count` es siempre la suma del reparto y `average` (2 decimales) se calcula con esos mismos votos.
+- **Cómo agruparlas para mostrarlas** (por ejemplo, en 5 barras de estrella entera, y a cuál va cada media) **lo decide el frontend**.
+- En un artista son solo los votos directos al artista, igual que `count` y `average`.
+- En los listados y en `target.summary` no aparece.
+
 En las canciones importadas desde Spotify, los atributos vienen de FreqBlog: `speechiness`, `liveness` y `time_signature` quedan en `null`, porque FreqBlog no los mide, y en el vector se usa la mediana del catálogo.
 
 ```bash
@@ -777,7 +785,11 @@ curl -i -X GET "http://localhost:8080/api/v1/music/tracks/2qSkXiYOKEzfk3vhRpIQUR
     "tempo": 104.0,
     "time_signature": null
   },
-  "ratings": { "count": 2, "average": 4.25 }
+  "ratings": {
+    "count": 2,
+    "average": 4.25,
+    "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 1, "4.5": 1, "5": 0 }
+  }
 }
 ```
 
@@ -805,7 +817,11 @@ curl -i -X GET "http://localhost:8080/api/v1/music/artists/74KM79TiuVKeVCqs8QtB0
   "popularity": null,
   "image_url": "https://i.scdn.co/image/ab6761610000e5eb...",
   "created_at": "2026-10-31T12:00:00Z",
-  "ratings": { "count": 0, "average": null },
+  "ratings": {
+    "count": 0,
+    "average": null,
+    "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 0, "4.5": 0, "5": 0 }
+  },
   "discography": { "status": "done", "synced_at": "2026-12-10T05:29:19Z" }
 }
 ```
@@ -893,7 +909,11 @@ curl -i -X GET "http://localhost:8080/api/v1/music/albums/2lIZef49vdWi0LMePaA4Sp
   "image_url": "https://i.scdn.co/image/ab67616d0000b273...",
   "total_tracks": 12,
   "created_at": "2026-10-31T12:00:00Z",
-  "ratings": { "count": 1, "average": 5.0 },
+  "ratings": {
+    "count": 1,
+    "average": 5.0,
+    "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 0, "4.5": 0, "5": 1 }
+  },
   "tracks": [
     {
       "id": 1159765,

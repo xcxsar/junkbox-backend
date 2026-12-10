@@ -86,9 +86,11 @@ type Querier interface {
 	// Seguir es idempotente: un segundo POST no falla.
 	FollowUser(ctx context.Context, arg FollowUserParams) error
 	GetAlbum(ctx context.Context, arg GetAlbumParams) (GetAlbumRow, error)
+	GetAlbumRatingDistribution(ctx context.Context, albumID *uuid.UUID) ([]GetAlbumRatingDistributionRow, error)
 	GetArtist(ctx context.Context, arg GetArtistParams) (GetArtistRow, error)
 	// --- Importación desde Spotify (CatalogImporter, dentro de una transacción) ---
 	GetArtistIDBySpotifyID(ctx context.Context, spotifyID sql.NullString) (uuid.UUID, error)
+	GetArtistRatingDistribution(ctx context.Context, artistID *uuid.UUID) ([]GetArtistRatingDistributionRow, error)
 	// GetArtistSyncState resume las sincronizaciones del artista: la activa
 	// (si hay; '' si no), cuándo terminó la última exitosa (época Unix si
 	// nunca), y cómo y cuándo terminó la última ('' y época Unix si ninguna).
@@ -119,6 +121,11 @@ type Querier interface {
 	GetReviewLikesCount(ctx context.Context, id uuid.UUID) (int32, error)
 	GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSongByTrackID(ctx context.Context, trackID sql.NullString) (GetSongByTrackIDRow, error)
+	// RATE-01: reparto de votos por media estrella de un objetivo, para el
+	// detalle. Usa los índices parciales (objetivo, user_id). El servicio
+	// calcula count y average con estas mismas filas para que siempre cuadren
+	// con el reparto (una sola lectura).
+	GetSongRatingDistribution(ctx context.Context, songID sql.NullInt32) ([]GetSongRatingDistributionRow, error)
 	GetSpotifyLink(ctx context.Context, userID uuid.UUID) (SpotifyLink, error)
 	// GetSpotifyLinkForUpdate bloquea la fila durante la renovación del token
 	// para que dos peticiones no renueven a la vez.

@@ -341,7 +341,14 @@ func (s *MusicService) GetTrack(ctx context.Context, id string) (*domain.TrackDe
 	if err != nil {
 		return nil, err
 	}
-	return s.trackDetail(ctx, arg)
+	detail, err := s.trackDetail(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Ratings, err = s.detailRatings(ctx, domain.Target{Type: domain.TargetSong, SongID: detail.ID}); err != nil {
+		return nil, err
+	}
+	return detail, nil
 }
 
 func (s *MusicService) trackDetail(ctx context.Context, arg sqlc.GetTrackParams) (*domain.TrackDetail, error) {
@@ -436,6 +443,9 @@ func (s *MusicService) GetArtist(ctx context.Context, id string) (*domain.Artist
 	if err != nil {
 		return nil, err
 	}
+	if artist.Ratings, err = s.detailRatings(ctx, domain.Target{Type: domain.TargetArtist, ArtistID: artist.ID}); err != nil {
+		return nil, err
+	}
 	artist.Discography = s.discography(ctx, artist)
 	return artist, nil
 }
@@ -502,7 +512,9 @@ func (s *MusicService) GetAlbum(ctx context.Context, id string) (*domain.Album, 
 		return nil, notFoundOr(err, "music: obtener álbum")
 	}
 	album := albumFromRow(r)
-	album.Ratings = ratingStats(r.RatingsCount, r.AvgRating)
+	if album.Ratings, err = s.detailRatings(ctx, domain.Target{Type: domain.TargetAlbum, AlbumID: album.ID}); err != nil {
+		return nil, err
+	}
 
 	rows, err := s.catalog.ListTracksByAlbum(ctx, &album.ID)
 	if err != nil {

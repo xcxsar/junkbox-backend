@@ -50,6 +50,41 @@ type fakeCatalog struct {
 	// CAT-01: canciones diferidas y las que se pasaron a pendientes.
 	deferredSongs map[int32]sqlc.UndeferSongEmbeddingRow
 	undeferred    []int32
+
+	// RATE-01: votos por puntaje de cualquier objetivo, error de la
+	// consulta y cuántas veces se pidió el reparto.
+	distribution  map[float64]int32
+	distErr       error
+	distributions int
+}
+
+func (f *fakeCatalog) distRows() map[float64]int32 {
+	f.distributions++
+	return f.distribution
+}
+
+func (f *fakeCatalog) GetSongRatingDistribution(context.Context, sql.NullInt32) ([]sqlc.GetSongRatingDistributionRow, error) {
+	var out []sqlc.GetSongRatingDistributionRow
+	for score, n := range f.distRows() {
+		out = append(out, sqlc.GetSongRatingDistributionRow{Score: score, Votes: n})
+	}
+	return out, f.distErr
+}
+
+func (f *fakeCatalog) GetAlbumRatingDistribution(context.Context, *uuid.UUID) ([]sqlc.GetAlbumRatingDistributionRow, error) {
+	var out []sqlc.GetAlbumRatingDistributionRow
+	for score, n := range f.distRows() {
+		out = append(out, sqlc.GetAlbumRatingDistributionRow{Score: score, Votes: n})
+	}
+	return out, f.distErr
+}
+
+func (f *fakeCatalog) GetArtistRatingDistribution(context.Context, *uuid.UUID) ([]sqlc.GetArtistRatingDistributionRow, error) {
+	var out []sqlc.GetArtistRatingDistributionRow
+	for score, n := range f.distRows() {
+		out = append(out, sqlc.GetArtistRatingDistributionRow{Score: score, Votes: n})
+	}
+	return out, f.distErr
 }
 
 func (f *fakeCatalog) SearchTracksTrigram(_ context.Context, _ sqlc.SearchTracksTrigramParams) ([]sqlc.SearchTracksTrigramRow, error) {
@@ -1086,6 +1121,9 @@ func TestDiscografiaYPistasTraenCalificaciones(t *testing.T) {
 	f.catalog.artistAlbums = []sqlc.ListAlbumsByArtistRow{{ID: uuid.New(), Title: "BBO", RatingsCount: 4, AvgRating: avgp(3.88)}}
 	f.catalog.album = &sqlc.GetAlbumRow{ID: uuid.New(), Title: "BBO", RatingsCount: 4, AvgRating: avgp(3.88)}
 	f.catalog.albumTracks = []sqlc.ListTracksByAlbumRow{{ID: 1, RatingsCount: 1, AvgRating: avgp(5)}, {ID: 2}}
+	// El detalle (RATE-01) calcula count y average del reparto:
+	// 5 + 4 + 3.5 + 3 = 15.5 / 4 = 3.875 → 3.88, como avg_rating.
+	f.catalog.distribution = map[float64]int32{5: 1, 4: 1, 3.5: 1, 3: 1}
 
 	tracks, err := f.svc.ArtistTracks(context.Background(), f.catalog.artist.ID.String(), 0)
 	if err != nil {
@@ -1111,6 +1149,7 @@ func TestDiscografiaYPistasTraenCalificaciones(t *testing.T) {
 func TestGetTrackTraeCalificaciones(t *testing.T) {
 	f := newMusicFixture(false)
 	f.catalog.track = &sqlc.GetTrackRow{ID: 7, RatingsCount: 2, AvgRating: avgp(4.25)}
+	f.catalog.distribution = map[float64]int32{4.5: 1, 4: 1}
 
 	got, err := f.svc.GetTrack(context.Background(), "7")
 	if err != nil {

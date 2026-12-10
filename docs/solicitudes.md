@@ -1335,3 +1335,68 @@ Formato completo en el README (endpoints 13 y 13.3).
   - Los casos de la solicitud: Will Of The People 10 de 10, After Hours 14 de 14, Starboy 18 de 18, Hurry Up Tomorrow 22 de 22, y los sencillos Knights of Cydonia 5 de 5 y Blinding Lights 4 de 4.
   - Las canciones pendientes de embedding siguieron en 226 (las 374 nuevas quedaron diferidas). Abrir una diferida la pasó a pendiente.
   - `/artists/{Muse}/albums?limit=50` → 50.
+
+---
+
+### RATE-01 · Reparto de votos por estrellas
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-10
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+"La comunidad opina" (Figma) muestra barras con el porcentaje de votos por estrella (5 ★ 72 %, 4 ★ 19 %…), pero `ratings` solo traía `count` y `average`. Se pidió `distribution: { "5": n, "4.5": n, …, "0.5": n }` (o agrupado por estrella entera) en el detalle de canción, álbum y artista. Mientras tanto, por decisión del propietario, el frontend no mostraba las barras.
+
+#### Decisión
+
+Decisiones tomadas el 2026-12-10:
+
+| Tema | Decisión |
+| --- | --- |
+| Granularidad | **10 grupos de media estrella** (`"0.5"` … `"5"`), sin pérdida de información. **Cómo agruparlos para mostrarlos lo decide el frontend** (p. ej. en 5 barras de estrella entera, y a cuál va cada media) |
+| Forma | Objeto con claves de texto, como en la solicitud; **siempre las 10 claves**, con `0` si no hay votos |
+| Contenido | Solo conteos; los porcentajes los calcula el frontend |
+| Dónde | **Solo en el detalle** de canción, álbum y artista. En listados (búsqueda, discografía, pistas del álbum, Inicio) se omite el campo; tampoco va en `target.summary` |
+| Cálculo | En cada consulta del detalle, con un `GROUP BY score` sobre `ratings` que usa los índices parciales existentes. No hace falta migración ni tocar el trigger |
+| Coherencia | `count` y `average` del detalle se calculan con los mismos votos que el reparto, así que siempre cuadran |
+| Sin votos | Las 10 claves en `0` (`average` sigue en `null`) |
+| Artistas | Solo los votos directos al artista, igual que `count` y `average` |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 12, 13 y 14). En `GET /api/v1/music/tracks/{id}`, `/music/albums/{id}` y `/music/artists/{id}`:
+
+```json
+"ratings": {
+  "count": 3,
+  "average": 4.5,
+  "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 1, "4.5": 1, "5": 1 }
+}
+```
+
+Es aditivo: `count` y `average` no cambian de forma. Los listados siguen con `{ count, average }`.
+
+#### Qué tiene que hacer el frontend
+
+1. **Volver a mostrar las barras** de "La comunidad opina" en las fichas de canción, álbum y artista, con `ratings.distribution`.
+2. **Decidir cómo agrupar las medias estrellas** si se muestran 5 barras. Por ejemplo, 4.5 con 4 o con 5, y qué hacer con 0.5, que no tiene estrella entera. El backend no agrupa.
+3. Calcular los porcentajes como `distribution[clave] / count`, y con `count: 0` mostrar las barras vacías (todas las claves vienen en `0`).
+4. Tras votar, volver a pedir el detalle: `POST /ratings` no devuelve las estadísticas.
+
+#### Pendiente / fuera de alcance
+
+- El reparto en listados. Si algún día hace falta, conviene guardarlo calculado (una columna `INT[10]` mantenida por el trigger) en lugar de calcularlo por fila.
+
+#### Verificación
+
+- `go test -race ./...`:
+  - `rating_distribution_test.go`: conteos y redondeo, incluido 4.625 → 4.63 como `round(numeric)`; forma del JSON y su omisión fuera del detalle; los tres detalles; ceros sin votos; listas y resúmenes sin consultar el reparto; errores.
+  - Los dos casos previos del detalle se adaptaron a que `count` y `average` salen del reparto.
+- `make test-db`: `TestRepartoDeVotosContraPostgres`, con el `MusicService` real. Tras votar, cambiar y borrar votos, `count` y `average` del detalle coinciden con los del trigger, y álbum y artista cuentan solo sus votos directos.
+- Las tres consultas usan sus índices parciales (`EXPLAIN`).
+- Prueba manual por la API, con tres usuarios temporales (borrados al terminar) sobre "Uprising" de Muse:
+  - sin votos → las 10 claves en `0`;
+  - votos 5, 4.5 y 0.5 → `count: 3`, `average: 3.33` y el reparto correspondiente;
+  - cambiar el 0.5 por un 4 → `average: 4.5`;
+  - la búsqueda sigue con `{ count, average }`;
+  - al borrar los usuarios, la canción volvió a `count: 0`.

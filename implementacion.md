@@ -3496,3 +3496,24 @@ El worker de embeddings relee de la base todas las canciones con `pending_embedd
 - `make test-db`: `TestCatalogSyncJobsContraPostgres` (una activa por artista, manuales primero, estado, recuperación, purga) y `TestResolucionYEmbeddingsDiferidosContraPostgres` (orden por popularidad, intentos, `UNIQUE`, enlace por `track_id`, diferidas y su paso a pendientes).
 - Migración probada en ambos sentidos.
 - Prueba manual contra Spotify real: ver `docs/solicitudes.md` (CAT-01).
+
+---
+
+## 20. RATE-01: Reparto de Votos por Estrellas
+
+`ratings.distribution` en los tres detalles (canción, álbum y artista): votos por media estrella, siempre con las 10 claves (`"0.5"` … `"5"`). Contrato en el README (endpoints 12 a 14) y decisiones en [`docs/solicitudes.md` (RATE-01)](docs/solicitudes.md). Cómo agrupar las medias estrellas para mostrarlas lo decide el frontend.
+
+- **Cálculo al vuelo, solo en el detalle.** `GetSongRatingDistribution`, `GetAlbumRatingDistribution` y `GetArtistRatingDistribution` (`db/queries/ratings.sql`) hacen `SELECT score, count(*) … WHERE <objetivo> = $1 GROUP BY score`. Hay una consulta por tipo para que cada una use su índice parcial `(objetivo, user_id)` (comprobado con `EXPLAIN`). No hay migración: el trigger y las columnas desnormalizadas no cambian.
+- **Coherencia.** `MusicService.detailRatings` reemplaza en el detalle el `count` y el `average` de las columnas desnormalizadas por los calculados con las filas del reparto (`ratingsFromDistribution`). Así `count` es siempre la suma del reparto aunque llegue un voto entre las dos lecturas.
+- **Redondeo.** `average` se redondea con aritmética entera (suma en medias estrellas, mitad hacia arriba), igual que `round(numeric, 2)` del trigger. La prueba contra Postgres lo compara con `avg_rating`, incluido 4.625 → 4.63.
+- **Dónde no.** `GetTrack`, `GetAlbum` y `GetArtist` lo añaden. `trackDetail` y `artist()`, que también usa `SummarizeTarget`, no lo consultan. Los listados usan `ratingStats` sin reparto, y el campo se omite (`omitempty`).
+- `domain.RatingScores` enumera los 10 puntajes. El `CHECK` de `ratings.score` admite exactamente esos.
+
+| Capa | Archivo |
+|---|---|
+| Queries | `db/queries/ratings.sql` |
+| Dominio | `domain/review.go` (`RatingStats.Distribution`, `RatingScores`) |
+| Puerto | `CatalogStore` en `ports/music_ports.go` |
+| Servicio | `services/rating_distribution.go`; llamadas en `GetTrack`, `GetAlbum` y `GetArtist` (`music_service.go`) |
+
+**Verificación:** `rating_distribution_test.go` (unitarias), `TestRepartoDeVotosContraPostgres` (`make test-db`), `EXPLAIN` de las tres consultas y prueba manual por la API (detalle en `docs/solicitudes.md`).

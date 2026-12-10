@@ -47,3 +47,25 @@ WHERE id = $1;
 
 -- name: DeleteRating :execrows
 DELETE FROM ratings WHERE id = $1;
+
+-- RATE-01: reparto de votos por media estrella de un objetivo, para el
+-- detalle. Usa los índices parciales (objetivo, user_id). El servicio
+-- calcula count y average con estas mismas filas para que siempre cuadren
+-- con el reparto (una sola lectura).
+-- name: GetSongRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE song_id = $1
+GROUP BY score;
+
+-- name: GetAlbumRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE album_id = $1
+GROUP BY score;
+
+-- name: GetArtistRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE artist_id = $1
+GROUP BY score;

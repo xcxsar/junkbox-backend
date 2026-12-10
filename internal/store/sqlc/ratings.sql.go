@@ -25,6 +25,76 @@ func (q *Queries) DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	return result.RowsAffected()
 }
 
+const getAlbumRatingDistribution = `-- name: GetAlbumRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE album_id = $1
+GROUP BY score
+`
+
+type GetAlbumRatingDistributionRow struct {
+	Score float64 `json:"score"`
+	Votes int32   `json:"votes"`
+}
+
+func (q *Queries) GetAlbumRatingDistribution(ctx context.Context, albumID *uuid.UUID) ([]GetAlbumRatingDistributionRow, error) {
+	rows, err := q.db.QueryContext(ctx, getAlbumRatingDistribution, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetAlbumRatingDistributionRow
+	for rows.Next() {
+		var i GetAlbumRatingDistributionRow
+		if err := rows.Scan(&i.Score, &i.Votes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getArtistRatingDistribution = `-- name: GetArtistRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE artist_id = $1
+GROUP BY score
+`
+
+type GetArtistRatingDistributionRow struct {
+	Score float64 `json:"score"`
+	Votes int32   `json:"votes"`
+}
+
+func (q *Queries) GetArtistRatingDistribution(ctx context.Context, artistID *uuid.UUID) ([]GetArtistRatingDistributionRow, error) {
+	rows, err := q.db.QueryContext(ctx, getArtistRatingDistribution, artistID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetArtistRatingDistributionRow
+	for rows.Next() {
+		var i GetArtistRatingDistributionRow
+		if err := rows.Scan(&i.Score, &i.Votes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getRatingByID = `-- name: GetRatingByID :one
 SELECT id, user_id, song_id, album_id, artist_id, score, created_at, updated_at
 FROM ratings
@@ -45,6 +115,45 @@ func (q *Queries) GetRatingByID(ctx context.Context, id uuid.UUID) (Rating, erro
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getSongRatingDistribution = `-- name: GetSongRatingDistribution :many
+SELECT score, count(*)::int AS votes
+FROM ratings
+WHERE song_id = $1
+GROUP BY score
+`
+
+type GetSongRatingDistributionRow struct {
+	Score float64 `json:"score"`
+	Votes int32   `json:"votes"`
+}
+
+// RATE-01: reparto de votos por media estrella de un objetivo, para el
+// detalle. Usa los índices parciales (objetivo, user_id). El servicio
+// calcula count y average con estas mismas filas para que siempre cuadren
+// con el reparto (una sola lectura).
+func (q *Queries) GetSongRatingDistribution(ctx context.Context, songID sql.NullInt32) ([]GetSongRatingDistributionRow, error) {
+	rows, err := q.db.QueryContext(ctx, getSongRatingDistribution, songID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetSongRatingDistributionRow
+	for rows.Next() {
+		var i GetSongRatingDistributionRow
+		if err := rows.Scan(&i.Score, &i.Votes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getUserRating = `-- name: GetUserRating :one
