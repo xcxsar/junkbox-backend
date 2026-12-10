@@ -221,7 +221,7 @@ func (s *MusicService) artistRow(ctx context.Context, id string) (sqlc.GetArtist
 	if err != nil {
 		return sqlc.GetArtistRow{}, notFoundOr(err, "music: obtener artista")
 	}
-	return r, nil
+	return s.resolveArtist(ctx, r), nil
 }
 
 // listLimit valida el limit de los listados (0 usa DefaultSearchLimit).

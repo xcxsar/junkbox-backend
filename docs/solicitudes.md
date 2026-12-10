@@ -745,7 +745,7 @@ Con eso:
 - La discografía se limita a 50 lanzamientos propios (`album,single`), sin recopilaciones ni apariciones (`appears_on`).
 - Un álbum cuyo artista principal en Spotify es otro (una colaboración) queda asociado a ese otro artista.
 - Una misma canción puede aparecer dos veces si existe en el dataset y en otro lanzamiento con distinto ID de Spotify.
-- La sincronización completa del catálogo (CAT-01) sigue fuera de alcance.
+- La sincronización completa del catálogo quedó resuelta después en CAT-01. Esa solicitud también corrigió un error de esta: la paginación de los álbumes se cortaba en la primera página incompleta de Spotify (The Weeknd salía con 15 de 81).
 
 #### Verificación
 
@@ -1241,3 +1241,97 @@ Solo cambia `features/spotify/`, como preveía la solicitud.
   - en la base, el access y el refresh token están cifrados (`v1:…`, sin el texto en claro);
   - con el token a 2 minutos de vencer, 5 peticiones simultáneas devolvieron el mismo token nuevo (`expires_in` 3600), que Spotify acepta: la renovación con PKCE y secreto funciona;
   - `DELETE /spotify/link` → `204` dos veces; después `/token` → `404` y `/auth/me` → `spotify: null`.
+
+---
+
+### CAT-01 · Sincronizar la discografía de un artista desde Spotify
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-10
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+La única forma de traer datos de Spotify era `/music/search`, que solo consulta Spotify sin buenos resultados locales. En la prueba del 2026-11-06, los álbumes de artistas con canciones del CSV de títulos parecidos quedaban incompletos (Will Of The People 0 de 10, After Hours 2 de 14, los sencillos de Knights of Cydonia y Blinding Lights 0), y Muse y The Weeknd no tenían foto. Se pidió `POST /api/v1/music/artists/{id}/sync` (o hacerlo al abrir el detalle) para importar el artista con su foto, todos sus álbumes y sencillos y todas sus canciones enlazadas a su álbum. Si una canción ya existía (mismo `track_id`), debía quedar enlazada. Respuesta `200 { artist, albums }` o `202`; errores `404` y `502`.
+
+#### Decisión
+
+Antes de implementar se midió qué faltaba, porque SEARCH-02 y HOME-02 (posteriores a la prueba) ya cubrían la foto, los álbumes y las pistas bajo demanda. Faltaban dos cosas:
+
+- **Los artistas del CSV sin `spotify_id`** (Muse) nunca recibían foto ni discografía: solo se identificaban cuando una de sus canciones se enlazaba al mostrarse.
+- **La discografía completa:** SEARCH-02 tiene un tope de 50 lanzamientos y completa las pistas álbum por álbum.
+
+Decisiones tomadas el 2026-12-09:
+
+| Tema | Decisión |
+| --- | --- |
+| Identificar artistas del CSV | **Automático** al abrir el artista (detalle, `/albums`, `/tracks`, `/sync`): `GET /v1/tracks/{track_id}` de hasta 3 de sus canciones más populares; se toma el artista principal de la primera cuyo nombre coincida sin distinguir mayúsculas ni tildes. Sin coincidencia, no se reintenta en 7 días; ante un error de Spotify, backoff como con la foto |
+| Qué se importa | **Todos** los álbumes y sencillos, paginando sin tope; sin recopilaciones ni apariciones (`appears_on`) |
+| Pistas | De **todos** los lanzamientos, salvo los que ya las tienen completas |
+| Disparo | **Las dos vías:** `POST /sync` y automático al abrir el detalle |
+| Ejecución | En **segundo plano** (`202`), con la cola en una tabla (`catalog_sync_jobs`) que sobrevive a reinicios |
+| Frescura | Una sincronización exitosa vale **7 días**, el mismo plazo que SEARCH-02 |
+| Progreso | Campo `discography: { status, synced_at }` en el detalle del artista |
+| Canciones del CSV fuera de los álbumes | **Bajo demanda**, como hasta ahora (no se enlazan una por una en la sincronización) |
+| Duplicados CSV/Spotify con distinto `track_id` | **Fuera de alcance** (sin ISRC en el CSV no hay clave fiable) |
+| Respuesta | `202 { status }` en lugar de `200 { artist, albums }` (con 60+ lanzamientos y sus pistas, la respuesta sería enorme y tardaría) |
+| Artista no identificable | `409` |
+| Embeddings | Las canciones nuevas **no** se encolan en FreqBlog (1.000 al mes en el plan gratuito); pasan a pendientes al abrirlas o calificarlas |
+
+Límites (Spotify limita por app en una ventana móvil de 30 s, sin cifra publicada, y la sincronización usa la misma app que la búsqueda):
+
+| Límite | Valor |
+| --- | --- |
+| Ritmo del worker | Una sincronización a la vez, con 500 ms entre llamadas |
+| 429 de Spotify | Espera el `Retry-After` y sigue; si pasa de 10 min, la sincronización falla y el worker se pausa hasta entonces |
+| Por usuario | 20 `POST /sync` en 24 h → `429` |
+| Cola | 100 activas → `503`; el disparo automático solo encola con menos de 20 |
+| Tras un fallo | El automático espera 1 hora; el manual no |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 13 y 13.3).
+
+`POST /api/v1/music/artists/{id}/sync` (Bearer) → `202 { "status": "queued" | "syncing" | "fresh" }`
+
+| Caso | Respuesta |
+| --- | --- |
+| Encolada (o ya en cola) | `202 { "status": "queued" }` |
+| En curso | `202 { "status": "syncing" }` |
+| Sincronizada hace menos de 7 días | `202 { "status": "fresh" }` |
+| Artista inexistente | `404` |
+| Artista del CSV no identificable en Spotify | `409` |
+| Más de 20 en 24 h | `429` con `Retry-After` |
+| Spotify sin configurar o cola llena | `503` (con `Retry-After` si es la cola) |
+
+`GET /api/v1/music/artists/{id}` añade:
+
+```json
+"discography": { "status": "idle" | "syncing" | "done" | "failed", "synced_at": "…" | null }
+```
+
+#### Qué tiene que hacer el frontend
+
+1. **Quitar la cascada de §7.3** (búsquedas por álbum). Ya sobraba con SEARCH-02 y ahora la discografía completa llega sola.
+2. En la ficha de artista, leer `discography.status`. Con `syncing`, mostrar la discografía que ya hay y volver a pedir `/albums` (y `/tracks`) cuando el estado pase a `done`, consultando el detalle cada 5–10 s mientras dure. Un artista grande tarda unos 30 s.
+3. Si hace falta un botón "Actualizar discografía", llamar a `POST /sync`. Con `fresh` no hay nada que hacer; con `409`, el artista no está en Spotify.
+4. Las canciones nuevas no tienen embedding hasta que alguien las abre o las califica, así que aún no aparecen en las recomendaciones.
+
+#### Pendiente / fuera de alcance
+
+- **Duplicados:** una canción del CSV cuya versión de Spotify tiene otro `track_id` (de un sencillo o de una reedición) aparece dos veces, sin enlazar. Fusionarlas obligaría a mover calificaciones y reseñas, y un falso positivo mezclaría versiones distintas.
+- **Canciones del CSV fuera de los álbumes sincronizados** (23 de Muse y 21 de The Weeknd tras la prueba): se enlazan una por una al mostrarse, como hasta ahora.
+- Spotify omite algunos lanzamientos en sus páginas: The Weeknd tiene `total: 81`, pero solo llegan unos 61. A eso se suman las colaboraciones cuyo artista principal es otro, que quedan asociadas a ese otro artista (como en SEARCH-02).
+- Un artista del CSV cuyo `spotify_id` ya pertenece a otro artista del catálogo (un homónimo con otra grafía) no se fusiona: queda sin identificar.
+
+#### Verificación
+
+- `go test -race ./...` y `make test-db`; migración `20261210000021_catalog_sync.sql` probada en ambos sentidos (detalle en `implementacion.md` §19).
+- Prueba manual el 2026-12-10 contra Spotify real (Development Mode), con un usuario temporal borrado al terminar:
+  - **Muse** (del CSV, sin `spotify_id` ni foto): al abrir el detalle quedó identificado (`12Chz98pHFMPJEknJQMWvI`), con foto, y con la sincronización automática encolada (`discography.status: "syncing"`).
+  - La primera ejecución destapó el error de paginación de SEARCH-02: Muse salía con 14 lanzamientos, sin sencillos. Una vez corregido, `POST /sync` para Muse y para The Weeknd → `202 queued`. Repetirlo con la sincronización en cola devolvió `queued` sin duplicarla; después de terminar, `fresh`.
+  - Ambas terminaron en unos 26 s, sin ningún 429:
+    - **Muse:** 57 lanzamientos (43 sencillos), todos completos; 352 canciones, 23 sin álbum.
+    - **The Weeknd:** 61 lanzamientos; 400 canciones, 21 sin álbum.
+  - Los casos de la solicitud: Will Of The People 10 de 10, After Hours 14 de 14, Starboy 18 de 18, Hurry Up Tomorrow 22 de 22, y los sencillos Knights of Cydonia 5 de 5 y Blinding Lights 4 de 4.
+  - Las canciones pendientes de embedding siguieron en 226 (las 374 nuevas quedaron diferidas). Abrir una diferida la pasó a pendiente.
+  - `/artists/{Muse}/albums?limit=50` → 50.

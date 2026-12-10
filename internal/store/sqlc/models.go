@@ -117,22 +117,36 @@ type Album struct {
 }
 
 type Artist struct {
-	ID                  uuid.UUID      `json:"id"`
-	SpotifyID           sql.NullString `json:"spotify_id"`
-	Name                string         `json:"name"`
-	Genres              []string       `json:"genres"`
-	Popularity          sql.NullInt32  `json:"popularity"`
-	ImageUrl            sql.NullString `json:"image_url"`
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
-	RatingsCount        int32          `json:"ratings_count"`
-	RatingsSum          float64        `json:"ratings_sum"`
-	AvgRating           *float64       `json:"avg_rating"`
-	EnrichedAt          sql.NullTime   `json:"enriched_at"`
-	EnrichAttempts      int32          `json:"enrich_attempts"`
-	NextEnrichAttemptAt sql.NullTime   `json:"next_enrich_attempt_at"`
-	AlbumsSyncedAt      sql.NullTime   `json:"albums_synced_at"`
-	TracksSyncedAt      sql.NullTime   `json:"tracks_synced_at"`
+	ID                     uuid.UUID      `json:"id"`
+	SpotifyID              sql.NullString `json:"spotify_id"`
+	Name                   string         `json:"name"`
+	Genres                 []string       `json:"genres"`
+	Popularity             sql.NullInt32  `json:"popularity"`
+	ImageUrl               sql.NullString `json:"image_url"`
+	CreatedAt              time.Time      `json:"created_at"`
+	UpdatedAt              time.Time      `json:"updated_at"`
+	RatingsCount           int32          `json:"ratings_count"`
+	RatingsSum             float64        `json:"ratings_sum"`
+	AvgRating              *float64       `json:"avg_rating"`
+	EnrichedAt             sql.NullTime   `json:"enriched_at"`
+	EnrichAttempts         int32          `json:"enrich_attempts"`
+	NextEnrichAttemptAt    sql.NullTime   `json:"next_enrich_attempt_at"`
+	AlbumsSyncedAt         sql.NullTime   `json:"albums_synced_at"`
+	TracksSyncedAt         sql.NullTime   `json:"tracks_synced_at"`
+	SpotifyResolveAttempts int32          `json:"spotify_resolve_attempts"`
+	SpotifyResolveNextAt   sql.NullTime   `json:"spotify_resolve_next_at"`
+}
+
+type CatalogSyncJob struct {
+	ID          uuid.UUID      `json:"id"`
+	ArtistID    uuid.UUID      `json:"artist_id"`
+	RequestedBy *uuid.UUID     `json:"requested_by"`
+	Source      string         `json:"source"`
+	Status      string         `json:"status"`
+	LastError   sql.NullString `json:"last_error"`
+	CreatedAt   time.Time      `json:"created_at"`
+	StartedAt   sql.NullTime   `json:"started_at"`
+	FinishedAt  sql.NullTime   `json:"finished_at"`
 }
 
 type EmailOutbox struct {

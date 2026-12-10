@@ -101,7 +101,8 @@ LIMIT 1;
 SELECT id, spotify_id, name, genres, popularity, image_url, created_at,
     ratings_count, avg_rating,
     (enriched_at IS NOT NULL)::bool AS enriched, enrich_attempts,
-    albums_synced_at, tracks_synced_at
+    albums_synced_at, tracks_synced_at,
+    spotify_resolve_attempts, spotify_resolve_next_at
 FROM artists
 WHERE id = sqlc.arg(id)::uuid OR spotify_id = sqlc.arg(spotify_id)::text
 LIMIT 1;
@@ -238,12 +239,16 @@ RETURNING id, image_url;
 -- Una canción del CSV que ya tiene embedding conserva sus datos históricos;
 -- solo se completan los enlaces y el ISRC. pending_embedding queda TRUE solo
 -- si aún no hay vector.
+-- Con defer_embedding (sincronización completa, CAT-01) una canción nueva
+-- entra con pending_embedding = FALSE y sin vector ("diferida"): el worker
+-- de embeddings no la toma hasta que alguien la ve o la califica
+-- (UndeferSongEmbedding). Una existente conserva su estado.
 -- name: UpsertSongFromSpotify :one
 INSERT INTO song_metadata (
     track_id, track_name, artist_name, popularity, year, duration_ms,
     isrc, artist_id, album_id, disc_number, track_number, pending_embedding
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOT sqlc.arg(defer_embedding)::bool
 )
 ON CONFLICT (track_id) DO UPDATE SET
     track_name = coalesce(song_metadata.track_name, EXCLUDED.track_name),
@@ -256,7 +261,8 @@ ON CONFLICT (track_id) DO UPDATE SET
     album_id = coalesce(EXCLUDED.album_id, song_metadata.album_id),
     disc_number = coalesce(EXCLUDED.disc_number, song_metadata.disc_number),
     track_number = coalesce(EXCLUDED.track_number, song_metadata.track_number),
-    pending_embedding = song_metadata.embedding IS NULL
+    pending_embedding = CASE WHEN sqlc.arg(defer_embedding)::bool THEN song_metadata.pending_embedding
+                             ELSE song_metadata.embedding IS NULL END
 RETURNING
     id, track_id, track_name, artist_name, year, genre, popularity, duration_ms,
     isrc, embedding_attempts, pending_embedding,
@@ -367,3 +373,37 @@ SELECT
     coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY tempo), 0)::float8 AS tempo,
     coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY mode), 0)::float8 AS mode
 FROM song_metadata;
+
+-- --- CAT-01: resolución de artistas del CSV y embeddings diferidos ---
+
+-- ListArtistSongsForResolve devuelve las canciones del artista con
+-- track_id, de la más popular a la menos, para pedir a Spotify su artista.
+-- name: ListArtistSongsForResolve :many
+SELECT track_id
+FROM song_metadata
+WHERE artist_id = sqlc.arg(artist_id)::uuid AND track_id IS NOT NULL
+ORDER BY popularity DESC NULLS LAST, id
+LIMIT sqlc.arg(max_results);
+
+-- SetArtistSpotifyID asigna el spotify_id resuelto a un artista que aún no
+-- lo tiene. Falla con unique_violation si otro artista ya lo tiene.
+-- name: SetArtistSpotifyID :execrows
+UPDATE artists
+SET spotify_id = sqlc.arg(spotify_id), spotify_resolve_attempts = 0, spotify_resolve_next_at = NULL
+WHERE id = sqlc.arg(id) AND spotify_id IS NULL;
+
+-- MarkArtistResolveFailed programa el siguiente intento de resolución.
+-- name: MarkArtistResolveFailed :exec
+UPDATE artists
+SET spotify_resolve_attempts = spotify_resolve_attempts + 1,
+    spotify_resolve_next_at = NOW() + make_interval(secs => sqlc.arg(retry_in_seconds)::float8)
+WHERE id = sqlc.arg(id);
+
+-- UndeferSongEmbedding pasa una canción diferida (sin vector y sin
+-- pendiente) a pendiente y la devuelve para encolarla. Sin filas si no
+-- estaba diferida.
+-- name: UndeferSongEmbedding :one
+UPDATE song_metadata
+SET pending_embedding = TRUE
+WHERE id = $1 AND embedding IS NULL AND pending_embedding = FALSE
+RETURNING track_id, isrc, embedding_attempts;

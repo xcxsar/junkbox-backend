@@ -199,7 +199,8 @@ const getArtist = `-- name: GetArtist :one
 SELECT id, spotify_id, name, genres, popularity, image_url, created_at,
     ratings_count, avg_rating,
     (enriched_at IS NOT NULL)::bool AS enriched, enrich_attempts,
-    albums_synced_at, tracks_synced_at
+    albums_synced_at, tracks_synced_at,
+    spotify_resolve_attempts, spotify_resolve_next_at
 FROM artists
 WHERE id = $1::uuid OR spotify_id = $2::text
 LIMIT 1
@@ -211,19 +212,21 @@ type GetArtistParams struct {
 }
 
 type GetArtistRow struct {
-	ID             uuid.UUID      `json:"id"`
-	SpotifyID      sql.NullString `json:"spotify_id"`
-	Name           string         `json:"name"`
-	Genres         []string       `json:"genres"`
-	Popularity     sql.NullInt32  `json:"popularity"`
-	ImageUrl       sql.NullString `json:"image_url"`
-	CreatedAt      time.Time      `json:"created_at"`
-	RatingsCount   int32          `json:"ratings_count"`
-	AvgRating      *float64       `json:"avg_rating"`
-	Enriched       bool           `json:"enriched"`
-	EnrichAttempts int32          `json:"enrich_attempts"`
-	AlbumsSyncedAt sql.NullTime   `json:"albums_synced_at"`
-	TracksSyncedAt sql.NullTime   `json:"tracks_synced_at"`
+	ID                     uuid.UUID      `json:"id"`
+	SpotifyID              sql.NullString `json:"spotify_id"`
+	Name                   string         `json:"name"`
+	Genres                 []string       `json:"genres"`
+	Popularity             sql.NullInt32  `json:"popularity"`
+	ImageUrl               sql.NullString `json:"image_url"`
+	CreatedAt              time.Time      `json:"created_at"`
+	RatingsCount           int32          `json:"ratings_count"`
+	AvgRating              *float64       `json:"avg_rating"`
+	Enriched               bool           `json:"enriched"`
+	EnrichAttempts         int32          `json:"enrich_attempts"`
+	AlbumsSyncedAt         sql.NullTime   `json:"albums_synced_at"`
+	TracksSyncedAt         sql.NullTime   `json:"tracks_synced_at"`
+	SpotifyResolveAttempts int32          `json:"spotify_resolve_attempts"`
+	SpotifyResolveNextAt   sql.NullTime   `json:"spotify_resolve_next_at"`
 }
 
 func (q *Queries) GetArtist(ctx context.Context, arg GetArtistParams) (GetArtistRow, error) {
@@ -243,6 +246,8 @@ func (q *Queries) GetArtist(ctx context.Context, arg GetArtistParams) (GetArtist
 		&i.EnrichAttempts,
 		&i.AlbumsSyncedAt,
 		&i.TracksSyncedAt,
+		&i.SpotifyResolveAttempts,
+		&i.SpotifyResolveNextAt,
 	)
 	return i, err
 }
@@ -531,6 +536,46 @@ func (q *Queries) ListAlbumsToFillByArtist(ctx context.Context, arg ListAlbumsTo
 	return items, nil
 }
 
+const listArtistSongsForResolve = `-- name: ListArtistSongsForResolve :many
+
+SELECT track_id
+FROM song_metadata
+WHERE artist_id = $1::uuid AND track_id IS NOT NULL
+ORDER BY popularity DESC NULLS LAST, id
+LIMIT $2
+`
+
+type ListArtistSongsForResolveParams struct {
+	ArtistID   uuid.UUID `json:"artist_id"`
+	MaxResults int32     `json:"max_results"`
+}
+
+// --- CAT-01: resolución de artistas del CSV y embeddings diferidos ---
+// ListArtistSongsForResolve devuelve las canciones del artista con
+// track_id, de la más popular a la menos, para pedir a Spotify su artista.
+func (q *Queries) ListArtistSongsForResolve(ctx context.Context, arg ListArtistSongsForResolveParams) ([]sql.NullString, error) {
+	rows, err := q.db.QueryContext(ctx, listArtistSongsForResolve, arg.ArtistID, arg.MaxResults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []sql.NullString
+	for rows.Next() {
+		var track_id sql.NullString
+		if err := rows.Scan(&track_id); err != nil {
+			return nil, err
+		}
+		items = append(items, track_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingEmbeddingTracks = `-- name: ListPendingEmbeddingTracks :many
 
 SELECT track_id, isrc, embedding_attempts
@@ -776,6 +821,24 @@ type MarkArtistEnrichmentFailedParams struct {
 // Backoff exponencial: retry_base_seconds · 2^intentos.
 func (q *Queries) MarkArtistEnrichmentFailed(ctx context.Context, arg MarkArtistEnrichmentFailedParams) error {
 	_, err := q.db.ExecContext(ctx, markArtistEnrichmentFailed, arg.RetryBaseSeconds, arg.SpotifyID)
+	return err
+}
+
+const markArtistResolveFailed = `-- name: MarkArtistResolveFailed :exec
+UPDATE artists
+SET spotify_resolve_attempts = spotify_resolve_attempts + 1,
+    spotify_resolve_next_at = NOW() + make_interval(secs => $1::float8)
+WHERE id = $2
+`
+
+type MarkArtistResolveFailedParams struct {
+	RetryInSeconds float64   `json:"retry_in_seconds"`
+	ID             uuid.UUID `json:"id"`
+}
+
+// MarkArtistResolveFailed programa el siguiente intento de resolución.
+func (q *Queries) MarkArtistResolveFailed(ctx context.Context, arg MarkArtistResolveFailedParams) error {
+	_, err := q.db.ExecContext(ctx, markArtistResolveFailed, arg.RetryInSeconds, arg.ID)
 	return err
 }
 
@@ -1102,6 +1165,50 @@ func (q *Queries) SearchTracksTrigram(ctx context.Context, arg SearchTracksTrigr
 	return items, nil
 }
 
+const setArtistSpotifyID = `-- name: SetArtistSpotifyID :execrows
+UPDATE artists
+SET spotify_id = $1, spotify_resolve_attempts = 0, spotify_resolve_next_at = NULL
+WHERE id = $2 AND spotify_id IS NULL
+`
+
+type SetArtistSpotifyIDParams struct {
+	SpotifyID sql.NullString `json:"spotify_id"`
+	ID        uuid.UUID      `json:"id"`
+}
+
+// SetArtistSpotifyID asigna el spotify_id resuelto a un artista que aún no
+// lo tiene. Falla con unique_violation si otro artista ya lo tiene.
+func (q *Queries) SetArtistSpotifyID(ctx context.Context, arg SetArtistSpotifyIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setArtistSpotifyID, arg.SpotifyID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const undeferSongEmbedding = `-- name: UndeferSongEmbedding :one
+UPDATE song_metadata
+SET pending_embedding = TRUE
+WHERE id = $1 AND embedding IS NULL AND pending_embedding = FALSE
+RETURNING track_id, isrc, embedding_attempts
+`
+
+type UndeferSongEmbeddingRow struct {
+	TrackID           sql.NullString `json:"track_id"`
+	Isrc              sql.NullString `json:"isrc"`
+	EmbeddingAttempts int32          `json:"embedding_attempts"`
+}
+
+// UndeferSongEmbedding pasa una canción diferida (sin vector y sin
+// pendiente) a pendiente y la devuelve para encolarla. Sin filas si no
+// estaba diferida.
+func (q *Queries) UndeferSongEmbedding(ctx context.Context, id int32) (UndeferSongEmbeddingRow, error) {
+	row := q.db.QueryRowContext(ctx, undeferSongEmbedding, id)
+	var i UndeferSongEmbeddingRow
+	err := row.Scan(&i.TrackID, &i.Isrc, &i.EmbeddingAttempts)
+	return i, err
+}
+
 const updateArtistEnrichment = `-- name: UpdateArtistEnrichment :one
 
 UPDATE artists
@@ -1297,7 +1404,7 @@ INSERT INTO song_metadata (
     track_id, track_name, artist_name, popularity, year, duration_ms,
     isrc, artist_id, album_id, disc_number, track_number, pending_embedding
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOT $12::bool
 )
 ON CONFLICT (track_id) DO UPDATE SET
     track_name = coalesce(song_metadata.track_name, EXCLUDED.track_name),
@@ -1310,7 +1417,8 @@ ON CONFLICT (track_id) DO UPDATE SET
     album_id = coalesce(EXCLUDED.album_id, song_metadata.album_id),
     disc_number = coalesce(EXCLUDED.disc_number, song_metadata.disc_number),
     track_number = coalesce(EXCLUDED.track_number, song_metadata.track_number),
-    pending_embedding = song_metadata.embedding IS NULL
+    pending_embedding = CASE WHEN $12::bool THEN song_metadata.pending_embedding
+                             ELSE song_metadata.embedding IS NULL END
 RETURNING
     id, track_id, track_name, artist_name, year, genre, popularity, duration_ms,
     isrc, embedding_attempts, pending_embedding,
@@ -1319,17 +1427,18 @@ RETURNING
 `
 
 type UpsertSongFromSpotifyParams struct {
-	TrackID     sql.NullString `json:"track_id"`
-	TrackName   sql.NullString `json:"track_name"`
-	ArtistName  sql.NullString `json:"artist_name"`
-	Popularity  sql.NullInt32  `json:"popularity"`
-	Year        sql.NullInt32  `json:"year"`
-	DurationMs  sql.NullInt32  `json:"duration_ms"`
-	Isrc        sql.NullString `json:"isrc"`
-	ArtistID    *uuid.UUID     `json:"artist_id"`
-	AlbumID     *uuid.UUID     `json:"album_id"`
-	DiscNumber  sql.NullInt32  `json:"disc_number"`
-	TrackNumber sql.NullInt32  `json:"track_number"`
+	TrackID        sql.NullString `json:"track_id"`
+	TrackName      sql.NullString `json:"track_name"`
+	ArtistName     sql.NullString `json:"artist_name"`
+	Popularity     sql.NullInt32  `json:"popularity"`
+	Year           sql.NullInt32  `json:"year"`
+	DurationMs     sql.NullInt32  `json:"duration_ms"`
+	Isrc           sql.NullString `json:"isrc"`
+	ArtistID       *uuid.UUID     `json:"artist_id"`
+	AlbumID        *uuid.UUID     `json:"album_id"`
+	DiscNumber     sql.NullInt32  `json:"disc_number"`
+	TrackNumber    sql.NullInt32  `json:"track_number"`
+	DeferEmbedding bool           `json:"defer_embedding"`
 }
 
 type UpsertSongFromSpotifyRow struct {
@@ -1352,6 +1461,10 @@ type UpsertSongFromSpotifyRow struct {
 // Una canción del CSV que ya tiene embedding conserva sus datos históricos;
 // solo se completan los enlaces y el ISRC. pending_embedding queda TRUE solo
 // si aún no hay vector.
+// Con defer_embedding (sincronización completa, CAT-01) una canción nueva
+// entra con pending_embedding = FALSE y sin vector ("diferida"): el worker
+// de embeddings no la toma hasta que alguien la ve o la califica
+// (UndeferSongEmbedding). Una existente conserva su estado.
 func (q *Queries) UpsertSongFromSpotify(ctx context.Context, arg UpsertSongFromSpotifyParams) (UpsertSongFromSpotifyRow, error) {
 	row := q.db.QueryRowContext(ctx, upsertSongFromSpotify,
 		arg.TrackID,
@@ -1365,6 +1478,7 @@ func (q *Queries) UpsertSongFromSpotify(ctx context.Context, arg UpsertSongFromS
 		arg.AlbumID,
 		arg.DiscNumber,
 		arg.TrackNumber,
+		arg.DeferEmbedding,
 	)
 	var i UpsertSongFromSpotifyRow
 	err := row.Scan(

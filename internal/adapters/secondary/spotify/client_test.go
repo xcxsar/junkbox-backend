@@ -326,6 +326,40 @@ func TestArtistAlbumsPaginaDeDiezEnDiez(t *testing.T) {
 	}
 }
 
+// CAT-01: Spotify devuelve páginas incompletas aunque haya más; la
+// paginación sigue mientras haya "next" (antes se cortaba en 15 de 81).
+func TestArtistAlbumsSigueTrasUnaPaginaIncompleta(t *testing.T) {
+	f := &fakeSpotify{expiresIn: 3600}
+	var offsets []string
+	f.discography = func(w http.ResponseWriter, r *http.Request) {
+		off := r.URL.Query().Get("offset")
+		offsets = append(offsets, off)
+		n, next := 10, `"siguiente"`
+		switch off {
+		case "10":
+			n = 5 // incompleta, pero hay más
+		case "20":
+			n, next = 4, "null"
+		}
+		items := make([]string, n)
+		for i := range items {
+			items[i] = `{"id":"a` + off + `-` + strconv.Itoa(i) + `","name":"A","album_type":"single","artists":[{"id":"x","name":"X"}]}`
+		}
+		_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"next":` + next + `}`))
+	}
+	c := f.start(t)
+
+	got, err := c.ArtistAlbums(context.Background(), "x", 1000)
+	if err != nil || len(got) != 19 || len(offsets) != 3 || offsets[2] != "20" {
+		t.Fatalf("álbumes=%d offsets=%v err=%v", len(got), offsets, err)
+	}
+	// Con limit se sigue respetando el tope.
+	offsets = nil
+	if got, _ := c.ArtistAlbums(context.Background(), "x", 10); len(got) != 10 || len(offsets) != 1 {
+		t.Errorf("limit 10: %d álbumes, offsets %v", len(got), offsets)
+	}
+}
+
 func TestAlbumWithTracksPaginaYAsignaElAlbum(t *testing.T) {
 	f := &fakeSpotify{expiresIn: 3600}
 	track := func(id string, n int) string {
@@ -363,5 +397,30 @@ func TestAlbumWithTracksPaginaYAsignaElAlbum(t *testing.T) {
 
 	if _, _, err := c.AlbumWithTracks(context.Background(), "no-existe"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("err = %v, se esperaba ErrNotFound", err)
+	}
+}
+
+// CAT-01: con MinInterval las peticiones (token incluido) se espacian.
+func TestMinIntervalEspaciaLasPeticiones(t *testing.T) {
+	var times []time.Time
+	f := &fakeSpotify{expiresIn: 3600, lookup: func(w http.ResponseWriter, r *http.Request) {
+		times = append(times, time.Now())
+		_, _ = w.Write([]byte(`{"id":"a","name":"A"}`))
+	}}
+	c := f.start(t)
+	paced := New(Config{ClientID: "client", ClientSecret: "secret", AccountsURL: c.cfg.AccountsURL, APIURL: c.cfg.APIURL, MinInterval: 50 * time.Millisecond})
+
+	start := time.Now()
+	for range 3 {
+		if _, err := paced.GetArtist(context.Background(), "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 4 peticiones (token + 3): al menos 3 intervalos.
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+		t.Errorf("4 peticiones en %v; esperaba al menos 150ms", elapsed)
+	}
+	if len(times) != 3 {
+		t.Fatalf("llamadas: %d", len(times))
 	}
 }

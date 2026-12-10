@@ -23,6 +23,19 @@ func NewCatalogImporter(db *sql.DB) *CatalogImporter {
 
 // ImportTracks guarda artista principal → álbum → canción por cada track.
 func (c *CatalogImporter) ImportTracks(ctx context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error) {
+	return c.importTracks(ctx, tracks, false)
+}
+
+// ImportTracksDeferred es ImportTracks para la sincronización completa de
+// una discografía (CAT-01): las canciones nuevas quedan sin embedding
+// pendiente ("diferidas") para no gastar la cuota de FreqBlog en canciones
+// que nadie ha visto. MusicService las pasa a pendientes al verlas o
+// calificarlas.
+func (c *CatalogImporter) ImportTracksDeferred(ctx context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error) {
+	return c.importTracks(ctx, tracks, true)
+}
+
+func (c *CatalogImporter) importTracks(ctx context.Context, tracks []domain.ImportedTrack, deferEmbedding bool) ([]domain.ImportedSong, error) {
 	out := make([]domain.ImportedSong, 0, len(tracks))
 	err := c.inTx(ctx, func(q *sqlc.Queries) error {
 		for _, t := range tracks {
@@ -35,17 +48,18 @@ func (c *CatalogImporter) ImportTracks(ctx context.Context, tracks []domain.Impo
 				return err
 			}
 			row, err := q.UpsertSongFromSpotify(ctx, sqlc.UpsertSongFromSpotifyParams{
-				TrackID:     nonEmpty(t.SpotifyID),
-				TrackName:   nonEmpty(t.Name),
-				ArtistName:  nonEmpty(t.Artist.Name),
-				Popularity:  nullInt32(t.Popularity),
-				Year:        nullInt32(t.Album.ReleaseYear),
-				DurationMs:  nullInt32(t.DurationMs),
-				Isrc:        nullString(t.ISRC),
-				ArtistID:    &artist.ID,
-				AlbumID:     &album.ID,
-				DiscNumber:  nullInt32(t.DiscNumber),
-				TrackNumber: nullInt32(t.TrackNumber),
+				TrackID:        nonEmpty(t.SpotifyID),
+				TrackName:      nonEmpty(t.Name),
+				ArtistName:     nonEmpty(t.Artist.Name),
+				Popularity:     nullInt32(t.Popularity),
+				Year:           nullInt32(t.Album.ReleaseYear),
+				DurationMs:     nullInt32(t.DurationMs),
+				Isrc:           nullString(t.ISRC),
+				ArtistID:       &artist.ID,
+				AlbumID:        &album.ID,
+				DiscNumber:     nullInt32(t.DiscNumber),
+				TrackNumber:    nullInt32(t.TrackNumber),
+				DeferEmbedding: deferEmbedding,
 			})
 			if err != nil {
 				return fmt.Errorf("guardar canción %s: %w", t.SpotifyID, err)

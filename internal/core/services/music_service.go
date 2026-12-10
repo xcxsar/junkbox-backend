@@ -65,6 +65,12 @@ type MusicService struct {
 	// inflight junta las sincronizaciones simultáneas de la misma
 	// discografía o álbum (ver artist_discography.go).
 	inflight singleflight.Group
+	// resolver identifica en Spotify a los artistas del CSV y syncJobs es la
+	// cola de sincronizaciones completas (CAT-01, ver catalog_sync.go). nil:
+	// desactivados.
+	resolver *ArtistResolver
+	syncJobs ports.CatalogSyncStore
+	now      func() time.Time
 }
 
 // NewMusicService crea el servicio. provider y queue pueden ser nil (sin
@@ -73,7 +79,7 @@ func NewMusicService(catalog ports.CatalogStore, importer ports.CatalogImporter,
 	if threshold <= 0 {
 		threshold = DefaultFallbackThreshold
 	}
-	return &MusicService{catalog: catalog, importer: importer, provider: provider, queue: queue, threshold: threshold, enrich: enrich.withDefaults()}
+	return &MusicService{catalog: catalog, importer: importer, provider: provider, queue: queue, threshold: threshold, enrich: enrich.withDefaults(), now: time.Now}
 }
 
 // localResults es el resultado de una búsqueda local de cualquier tipo.
@@ -344,6 +350,9 @@ func (s *MusicService) trackDetail(ctx context.Context, arg sqlc.GetTrackParams)
 		return nil, notFoundOr(err, "music: obtener canción")
 	}
 	detail := trackDetailFromRow(r)
+	if !r.HasEmbedding && !r.PendingEmbedding {
+		s.undeferEmbedding(ctx, r.ID)
+	}
 
 	got, ok := resolveEnrichment(ctx, s.enrich, trackEnrichmentState{
 		SpotifyID:            r.TrackID.String,
@@ -423,7 +432,12 @@ func (s *MusicService) GetArtist(ctx context.Context, id string) (*domain.Artist
 	if err != nil {
 		return nil, err
 	}
-	return s.artist(ctx, sqlc.GetArtistParams{ID: localID, SpotifyID: spotifyID})
+	artist, err := s.artist(ctx, sqlc.GetArtistParams{ID: localID, SpotifyID: spotifyID})
+	if err != nil {
+		return nil, err
+	}
+	artist.Discography = s.discography(ctx, artist)
+	return artist, nil
 }
 
 func (s *MusicService) artist(ctx context.Context, arg sqlc.GetArtistParams) (*domain.Artist, error) {
@@ -431,6 +445,7 @@ func (s *MusicService) artist(ctx context.Context, arg sqlc.GetArtistParams) (*d
 	if err != nil {
 		return nil, notFoundOr(err, "music: obtener artista")
 	}
+	r = s.resolveArtist(ctx, r)
 	artist := artistFromRow(r)
 	artist.Ratings = ratingStats(r.RatingsCount, r.AvgRating)
 	if !r.ImageUrl.Valid && artistEnrichable(r.SpotifyID.String, r.Enriched, r.EnrichAttempts) {
@@ -534,6 +549,10 @@ func (s *MusicService) ResolveTarget(ctx context.Context, targetType, id string)
 		r, err := s.catalog.GetTrack(ctx, arg)
 		if err != nil {
 			return domain.Target{}, notFoundOr(err, "music: resolver canción")
+		}
+		// Calificar o reseñar una canción diferida la pasa a pendiente.
+		if !r.HasEmbedding && !r.PendingEmbedding {
+			s.undeferEmbedding(ctx, r.ID)
 		}
 		return domain.Target{Type: targetType, SongID: r.ID}, nil
 	case domain.TargetAlbum:

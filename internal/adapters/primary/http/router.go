@@ -99,6 +99,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 				r.Get("/music/artists/{id}", opts.Music.Artist)
 				r.Get("/music/artists/{id}/tracks", opts.Music.ArtistTracks)
 				r.Get("/music/artists/{id}/albums", opts.Music.ArtistAlbums)
+				r.Post("/music/artists/{id}/sync", opts.Music.SyncArtist)
 				r.Get("/music/albums/{id}", opts.Music.Album)
 			}
 			if opts.Ratings != nil {

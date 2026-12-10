@@ -196,6 +196,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		validation *domain.ValidationError
 		rateLimit  *domain.RateLimitError
 		spotify    *domain.SpotifyUnavailableError
+		queueFull  *domain.SyncQueueFullError
 	)
 	switch {
 	case errors.As(err, &validation):
@@ -240,6 +241,13 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		log.Printf("spotify no disponible: %v", err)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeError(w, http.StatusServiceUnavailable, "Spotify no responde; vuelve a intentarlo en unos segundos")
+	case errors.Is(err, domain.ErrArtistNotOnSpotify):
+		writeError(w, http.StatusConflict, "no se pudo identificar a este artista en Spotify")
+	case errors.Is(err, domain.ErrCatalogSyncUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "la sincronización con Spotify no está disponible en este servidor")
+	case errors.As(err, &queueFull):
+		w.Header().Set("Retry-After", strconv.Itoa(max(int(queueFull.RetryAfter.Seconds()), 1)))
+		writeError(w, http.StatusServiceUnavailable, "hay demasiadas sincronizaciones en cola; vuelve a intentarlo en un minuto")
 	case errors.Is(err, domain.ErrMusicProviderUnavailable):
 		writeError(w, http.StatusBadGateway, "servicio de música no disponible")
 	default:

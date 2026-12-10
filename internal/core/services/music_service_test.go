@@ -46,6 +46,10 @@ type fakeCatalog struct {
 	albumsSynced      []uuid.UUID
 	tracksSynced      []uuid.UUID
 	albumTracksSynced []uuid.UUID
+
+	// CAT-01: canciones diferidas y las que se pasaron a pendientes.
+	deferredSongs map[int32]sqlc.UndeferSongEmbeddingRow
+	undeferred    []int32
 }
 
 func (f *fakeCatalog) SearchTracksTrigram(_ context.Context, _ sqlc.SearchTracksTrigramParams) ([]sqlc.SearchTracksTrigramRow, error) {
@@ -127,6 +131,18 @@ func (f *fakeCatalog) MarkAlbumTracksSynced(_ context.Context, id uuid.UUID) err
 	return nil
 }
 
+// UndeferSongEmbedding (CAT-01): las canciones de deferredSongs están
+// diferidas; al pasarlas a pendientes se registran en undeferred.
+func (f *fakeCatalog) UndeferSongEmbedding(_ context.Context, id int32) (sqlc.UndeferSongEmbeddingRow, error) {
+	row, ok := f.deferredSongs[id]
+	if !ok {
+		return sqlc.UndeferSongEmbeddingRow{}, sql.ErrNoRows
+	}
+	delete(f.deferredSongs, id)
+	f.undeferred = append(f.undeferred, id)
+	return row, nil
+}
+
 type fakeProvider struct {
 	tracks []domain.ImportedTrack
 	err    error
@@ -179,6 +195,7 @@ type fakeImporter struct {
 	mu       sync.Mutex
 	err      error
 	imported []domain.ImportedTrack
+	deferred int // canciones importadas con ImportTracksDeferred
 }
 
 func (f *fakeImporter) ImportTracks(_ context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error) {
@@ -201,6 +218,19 @@ func (f *fakeImporter) ImportTracks(_ context.Context, tracks []domain.ImportedT
 		}
 	}
 	return out, nil
+}
+
+// ImportTracksDeferred registra las canciones como diferidas (sin
+// embedding pendiente).
+func (f *fakeImporter) ImportTracksDeferred(ctx context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error) {
+	out, err := f.ImportTracks(ctx, tracks)
+	f.mu.Lock()
+	f.deferred += len(out)
+	f.mu.Unlock()
+	for i := range out {
+		out[i].PendingEmbedding = false
+	}
+	return out, err
 }
 
 func (f *fakeImporter) ImportArtists(_ context.Context, _ []domain.ImportedArtist) ([]domain.Artist, error) {

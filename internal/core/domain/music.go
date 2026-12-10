@@ -14,7 +14,45 @@ var (
 	// ErrMusicProviderUnavailable: no hay resultados locales y Spotify no
 	// está configurado o falló.
 	ErrMusicProviderUnavailable = errors.New("music: proveedor de música no disponible")
+	// ErrArtistNotOnSpotify: un artista del CSV sin spotify_id que no se
+	// pudo identificar en Spotify con sus canciones (CAT-01). 409.
+	ErrArtistNotOnSpotify = errors.New("music: no se pudo identificar al artista en Spotify")
+	// ErrCatalogSyncUnavailable: la sincronización de discografías necesita
+	// Spotify (SPOTIFY_CLIENT_ID/SECRET) y no está configurado. 503.
+	ErrCatalogSyncUnavailable = errors.New("music: la sincronización con Spotify no está disponible")
 )
+
+// SyncQueueFullError: la cola de sincronizaciones está llena (CAT-01). 503
+// con Retry-After.
+type SyncQueueFullError struct {
+	RetryAfter time.Duration
+}
+
+func (e *SyncQueueFullError) Error() string {
+	return "music: la cola de sincronizaciones está llena"
+}
+
+// Estados de la discografía de un artista (ArtistDetail.discography, CAT-01).
+const (
+	DiscographyIdle    = "idle"    // nunca se sincronizó completa
+	DiscographySyncing = "syncing" // en cola o en curso
+	DiscographyDone    = "done"    // la última terminó bien
+	DiscographyFailed  = "failed"  // la última falló (lo importado se conserva)
+)
+
+// Respuestas de POST /music/artists/{id}/sync.
+const (
+	SyncQueued  = "queued"  // en cola (nueva o ya estaba)
+	SyncRunning = "syncing" // en curso
+	SyncFresh   = "fresh"   // sincronizada hace menos de 7 días: no se hace nada
+)
+
+// DiscographyStatus es el estado de la sincronización completa de la
+// discografía de un artista. SyncedAt es cuándo terminó la última exitosa.
+type DiscographyStatus struct {
+	Status   string     `json:"status"`
+	SyncedAt *time.Time `json:"synced_at"`
+}
 
 // Tipos de entidad que admite la búsqueda.
 const (
@@ -98,6 +136,9 @@ type Artist struct {
 	ImageURL   *string      `json:"image_url"`
 	CreatedAt  time.Time    `json:"created_at"`
 	Ratings    *RatingStats `json:"ratings,omitempty"`
+	// Discography solo se llena en GET /music/artists/{id} (CAT-01), y solo
+	// si Spotify está configurado.
+	Discography *DiscographyStatus `json:"discography,omitempty"`
 }
 
 // Album es un álbum del catálogo. Tracks solo se llena en el detalle;

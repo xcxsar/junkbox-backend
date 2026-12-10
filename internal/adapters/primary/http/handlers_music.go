@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/middleware"
 	"github.com/xcxsar/junkbox-backend/internal/core/services"
 )
 
@@ -75,6 +76,23 @@ func (h *MusicHandler) Artist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, artist)
+}
+
+// SyncArtist: POST /api/v1/music/artists/{id}/sync (CAT-01). Encola la
+// sincronización completa de la discografía y responde 202 con su estado:
+// queued, syncing o fresh (sincronizada hace menos de 7 días).
+func (h *MusicHandler) SyncArtist(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	status, err := h.music.RequestArtistSync(r.Context(), chi.URLParam(r, "id"), claims.UserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": status})
 }
 
 // listResponse es la respuesta de los listados de la discografía.

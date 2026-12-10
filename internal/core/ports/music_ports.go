@@ -27,6 +27,30 @@ type CatalogStore interface {
 	MarkArtistAlbumsSynced(ctx context.Context, id uuid.UUID) error
 	MarkArtistTracksSynced(ctx context.Context, id uuid.UUID) error
 	MarkAlbumTracksSynced(ctx context.Context, id uuid.UUID) error
+	// UndeferSongEmbedding pasa a pendiente el embedding de una canción
+	// diferida por la sincronización completa (CAT-01). sql.ErrNoRows si no
+	// estaba diferida.
+	UndeferSongEmbedding(ctx context.Context, id int32) (sqlc.UndeferSongEmbeddingRow, error)
+}
+
+// ArtistResolveStore son las queries para resolver el spotify_id de un
+// artista del CSV a partir de sus canciones (CAT-01).
+type ArtistResolveStore interface {
+	ListArtistSongsForResolve(ctx context.Context, arg sqlc.ListArtistSongsForResolveParams) ([]sql.NullString, error)
+	SetArtistSpotifyID(ctx context.Context, arg sqlc.SetArtistSpotifyIDParams) (int64, error)
+	MarkArtistResolveFailed(ctx context.Context, arg sqlc.MarkArtistResolveFailedParams) error
+}
+
+// CatalogSyncStore es la cola de sincronizaciones completas de
+// discografías (catalog_sync_jobs, CAT-01).
+type CatalogSyncStore interface {
+	InsertCatalogSyncJob(ctx context.Context, arg sqlc.InsertCatalogSyncJobParams) (uuid.UUID, error)
+	GetArtistSyncState(ctx context.Context, artistID uuid.UUID) (sqlc.GetArtistSyncStateRow, error)
+	CountActiveCatalogSyncJobs(ctx context.Context) (int64, error)
+	CountUserCatalogSyncJobsSince(ctx context.Context, arg sqlc.CountUserCatalogSyncJobsSinceParams) (sqlc.CountUserCatalogSyncJobsSinceRow, error)
+	ClaimNextCatalogSyncJob(ctx context.Context) (sqlc.ClaimNextCatalogSyncJobRow, error)
+	FinishCatalogSyncJob(ctx context.Context, arg sqlc.FinishCatalogSyncJobParams) error
+	RequeueRunningCatalogSyncJobs(ctx context.Context) (int64, error)
 }
 
 // CatalogImporter persiste en una sola transacción lo que devuelve Spotify
@@ -34,6 +58,9 @@ type CatalogStore interface {
 // Devuelve las entidades ya persistidas, en el mismo orden de entrada.
 type CatalogImporter interface {
 	ImportTracks(ctx context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error)
+	// ImportTracksDeferred importa sin dejar pendiente el embedding de las
+	// canciones nuevas (sincronización completa, CAT-01).
+	ImportTracksDeferred(ctx context.Context, tracks []domain.ImportedTrack) ([]domain.ImportedSong, error)
 	ImportArtists(ctx context.Context, artists []domain.ImportedArtist) ([]domain.Artist, error)
 	ImportAlbums(ctx context.Context, albums []domain.ImportedAlbum) ([]domain.Album, error)
 }

@@ -3409,3 +3409,90 @@ El perfil se completa con una consulta aparte por PK (`GetSpotifyLinkSummary`) e
 - Migración probada en ambos sentidos.
 - Prueba manual el 2026-12-09 con una cuenta Premium real (detalle en `docs/solicitudes.md`): vinculación, token aceptado por Spotify, tokens cifrados en la base, renovación real con 5 peticiones simultáneas (un solo token nuevo) y desvinculación.
 - **Hallazgo:** con la app en Development Mode, `/v1/me` no devuelve `product` (ni `country` ni `email`). Por eso `UserProfile.spotify` quedó como `{ display_name }`: `GetSpotifyLinkSummary` solo lee `display_name`, y `product` se sigue guardando en `spotify_links` por si Spotify lo devuelve algún día. El frontend detecta Premium con el evento `account_error` del SDK.
+
+---
+
+## 19. CAT-01: Sincronización Completa de la Discografía
+
+Dos piezas: identificar en Spotify a los artistas del CSV (que no tienen `spotify_id`) y sincronizar en segundo plano la discografía completa de un artista. Contrato en el README (endpoints 13 y 13.3) y decisiones en [`docs/solicitudes.md` (CAT-01)](docs/solicitudes.md).
+
+### 19.1 Identificar artistas del CSV (`services/artist_resolver.go`)
+
+Las canciones del CSV traen su `track_id` de Spotify, así que no hace falta buscar por nombre (en SEARCH-02 resultó ruidoso). `ArtistResolver.Resolve`:
+
+1. Si hay `spotify_resolve_next_at` en el futuro, no llama a Spotify y devuelve `ErrArtistNotOnSpotify`.
+2. `ListArtistSongsForResolve`: hasta 3 canciones con `track_id`, por `popularity`.
+3. Por cada una, `GET /v1/tracks/{id}`. Si no existe, pasa a la siguiente. Si el artista principal es otro (una colaboración), también. Los nombres se comparan con `normalizeName` (minúsculas, sin marcas diacríticas con NFD y con los espacios colapsados).
+4. Con una coincidencia: `SetArtistSpotifyID` (solo si sigue en NULL) y se importa esa pista, que queda enlazada a su álbum.
+5. Sin coincidencias: `MarkArtistResolveFailed` con 7 días. Ante un error de Spotify, backoff de 30 s·2^intentos (hasta 7 días); un 429 o un corte por tiempo no cuentan como intento.
+6. Si `SetArtistSpotifyID` viola el `UNIQUE` (otro artista ya tiene ese ID), se trata como sin coincidencia.
+
+`MusicService.resolveArtist` lo llama desde `artist()` (detalle y resumen de reseñas) y desde `artistRow` (`/albums`, `/tracks`, `/sync`), con el presupuesto de enriquecimiento y `singleflight` por artista. Después relee la fila, así que la foto se completa en la misma petición.
+
+Columnas nuevas en `artists`: `spotify_resolve_attempts` y `spotify_resolve_next_at`.
+
+### 19.2 Cola (`catalog_sync_jobs`)
+
+`(id, artist_id → artists ON DELETE CASCADE, requested_by → users ON DELETE SET NULL, source 'manual'|'auto', status 'queued'|'running'|'done'|'failed', last_error, created_at, started_at, finished_at)`, con un índice único parcial `(artist_id) WHERE status IN ('queued','running')`: como mucho una activa por artista. `InsertCatalogSyncJob` hace `ON CONFLICT … DO NOTHING` (sin filas = ya estaba en cola).
+
+- `GetArtistSyncState` resume en una consulta la activa, la última exitosa y la última terminada. Las fechas nulas llegan como época Unix (`coalesce(…, 'epoch')`), porque sqlc genera `time.Time` no nulo.
+- `ClaimNextCatalogSyncJob` toma primero las manuales (`FOR UPDATE SKIP LOCKED`).
+- `RequeueRunningCatalogSyncJobs` devuelve a la cola, al arrancar, las que quedaron en curso. El worker no cierra una sincronización interrumpida por el apagado.
+- La purga horaria borra el historial de más de 30 días.
+
+### 19.3 Disparo y límites (`services/catalog_sync.go`)
+
+- **Automático** (`GetArtist` → `discography`): encola si el artista tiene `spotify_id`, no hay una activa, no hay una exitosa en los últimos 7 días (`SyncFreshFor`), la última no falló hace menos de 1 hora y hay menos de 20 activas (`SyncAutoQueueLimit`).
+- **Manual** (`RequestArtistSync`): `queued`/`syncing` si ya hay una activa, `fresh` si es reciente, `429` si el usuario pidió 20 en 24 h (solo cuentan las manuales) y `503` con 100 activas.
+- `discography` se calcula de la cola:
+  - una activa → `syncing`;
+  - si no, la última falló → `failed`;
+  - si no, hubo alguna exitosa → `done`, con `synced_at`;
+  - si no, `idle`.
+- Solo existe con Spotify configurado; sin él, el campo se omite.
+
+### 19.4 Worker (`services/discography_sync_worker.go`)
+
+De uno en uno, con un cliente de Spotify propio (la misma app) creado con `spotify.Config.MinInterval = 500ms`. Un `RoundTripper` con `rate.Limiter` espacia cada petición HTTP, páginas y token incluidos. Por sincronización:
+
+1. Identificar al artista si hace falta (19.1).
+2. Foto (`CatalogEnricher.EnrichArtist`), si falta. Un fallo aquí no detiene el resto.
+3. `ArtistAlbums` sin tope (`maxDiscographyAlbums`) → `ImportAlbums` → `MarkArtistAlbumsSynced`.
+4. `ListAlbumsToFillByArtist` (los que tienen menos pistas que `total_tracks` y no están marcados) → `AlbumWithTracks` → `ImportTracksDeferred` → `MarkAlbumTracksSynced`. Un álbum que falla no detiene a los demás, pero la sincronización termina `failed` (con "N de M álbumes sin completar") y el artista no se marca.
+5. `MarkArtistTracksSynced` → `done`.
+
+Todas las llamadas pasan por `call`: ante un 429 espera el `Retry-After` y reintenta (hasta 3 veces). Si la espera supera `MaxPause` (10 min), devuelve `pauseError`: la sincronización falla y `Run` se pausa hasta esa hora.
+
+### 19.5 Embeddings diferidos
+
+El worker de embeddings relee de la base todas las canciones con `pending_embedding = TRUE`, así que no encolarlas no basta. `UpsertSongFromSpotify` recibe `defer_embedding`:
+
+- Con `TRUE`, una canción **nueva** entra con `pending_embedding = FALSE` y sin vector ("diferida"; antes no había ninguna en ese estado) y una existente conserva su estado.
+- Con `FALSE` (búsqueda, SEARCH-02), se vuelve a `embedding IS NULL`, así que una importación normal también la pasa a pendiente.
+
+`MusicService.undeferEmbedding` (`UndeferSongEmbedding` + `Enqueue`) se llama en `trackDetail` y en `ResolveTarget` (calificar o reseñar) cuando la canción no tiene vector ni está pendiente.
+
+### 19.6 Error de paginación corregido (SEARCH-02)
+
+`Client.ArtistAlbums` paraba en la primera página con menos de 10 elementos. Spotify devuelve páginas incompletas aunque haya más: The Weeknd, `offset=10` → 5 elementos con `next` no nulo y `total: 81`. Así solo llegaban los álbumes y nunca los sencillos. Ahora solo se para cuando `next` es nulo o la página viene vacía, y el offset avanza de 10 en 10, como el `next` de Spotify.
+
+### 19.7 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261210000021_catalog_sync.sql`, `db/queries/catalog_sync.sql`, `db/queries/catalog.sql` (`GetArtist`, `UpsertSongFromSpotify`, `ListArtistSongsForResolve`, `SetArtistSpotifyID`, `MarkArtistResolveFailed`, `UndeferSongEmbedding`) |
+| Dominio | `domain/music.go` (`ErrArtistNotOnSpotify`, `ErrCatalogSyncUnavailable`, `SyncQueueFullError`, `DiscographyStatus`, `Artist.Discography`) |
+| Puertos | `ports/music_ports.go` (`ArtistResolveStore`, `CatalogSyncStore`, `CatalogImporter.ImportTracksDeferred`, `CatalogStore.UndeferSongEmbedding`) |
+| Servicios | `services/artist_resolver.go`, `services/catalog_sync.go`, `services/discography_sync_worker.go`; ganchos en `music_service.go` y `artist_discography.go` |
+| Adaptadores | `spotify/client.go` (`MinInterval`, paginación), `postgres/catalog_importer.go` (`ImportTracksDeferred`), `http/handlers_music.go` (`SyncArtist`), `router.go`, `handlers_auth.go` (409 y 503) |
+| Arranque | `cmd/server.go`: resolvedor, worker con cliente propio y purga |
+
+### 19.8 Verificación
+
+- `go test -race ./...`:
+  - `catalog_sync_test.go`: resolución (colaboración antes que la propia, sin coincidencia, canción inexistente, errores y 429, próximo intento, ID ya tomado, normalización), detalle con resolución y foto en la misma petición, siete casos del disparo automático, `RequestArtistSync` (encola, estados, fallo reciente, límite diario, cola llena, 409, 404, 503), canciones diferidas y el worker (completo, álbum que falla, 429 corto y largo, artista sin identificar, apagado).
+  - `client_test.go`: `MinInterval` y paginación tras una página incompleta.
+  - `handlers_music_sync_test.go`: Bearer, 503 y mapeo de errores.
+- `make test-db`: `TestCatalogSyncJobsContraPostgres` (una activa por artista, manuales primero, estado, recuperación, purga) y `TestResolucionYEmbeddingsDiferidosContraPostgres` (orden por popularidad, intentos, `UNIQUE`, enlace por `track_id`, diferidas y su paso a pendientes).
+- Migración probada en ambos sentidos.
+- Prueba manual contra Spotify real: ver `docs/solicitudes.md` (CAT-01).

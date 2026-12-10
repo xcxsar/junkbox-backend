@@ -784,7 +784,11 @@ curl -i -X GET "http://localhost:8080/api/v1/music/tracks/2qSkXiYOKEzfk3vhRpIQUR
 ---
 
 #### 13. Detalle de Artista (`GET /api/v1/music/artists/{id}`)
-Obtiene los datos del artista (géneros, popularidad, imagen y `ratings`) por ID de Spotify o UUID local. Los artistas que vienen del CSV no tienen `spotify_id` hasta que una búsqueda en Spotify los "reclama" por nombre. `popularity` es `null` si Spotify no la envía. Si al artista le falta la imagen y tiene `spotify_id`, se pide a Spotify antes de responder, igual que en la búsqueda.
+Obtiene los datos del artista (géneros, popularidad, imagen y `ratings`) por ID de Spotify o UUID local. `popularity` es `null` si Spotify no la envía. Si al artista le falta la imagen, se pide a Spotify antes de responder, igual que en la búsqueda.
+
+Un artista del CSV sin `spotify_id` se identifica en Spotify en ese momento (CAT-01): se pide `GET /v1/tracks/{track_id}` de hasta 3 de sus canciones más populares y se toma el artista principal de la primera cuyo nombre coincida (sin distinguir mayúsculas ni tildes). Si ninguna coincide, no se reintenta en 7 días. Lo mismo pasa en `/albums`, `/tracks` y `/sync` (13.1 a 13.3).
+
+`discography` (solo en este endpoint y solo con Spotify configurado) es el estado de la sincronización completa de la discografía (13.3). Abrir el detalle la encola automáticamente si el artista tiene `spotify_id`, no se sincronizó en los últimos 7 días, no falló en la última hora y hay menos de 20 en cola.
 
 ```bash
 curl -i -X GET "http://localhost:8080/api/v1/music/artists/74KM79TiuVKeVCqs8QtB0B" \
@@ -801,9 +805,17 @@ curl -i -X GET "http://localhost:8080/api/v1/music/artists/74KM79TiuVKeVCqs8QtB0
   "popularity": null,
   "image_url": "https://i.scdn.co/image/ab6761610000e5eb...",
   "created_at": "2026-10-31T12:00:00Z",
-  "ratings": { "count": 0, "average": null }
+  "ratings": { "count": 0, "average": null },
+  "discography": { "status": "done", "synced_at": "2026-12-10T05:29:19Z" }
 }
 ```
+
+| `discography.status` | Significado |
+| --- | --- |
+| `idle` | Nunca se sincronizó completa |
+| `syncing` | En cola o en curso: volver a pedir `/albums` cuando pase a `done` |
+| `done` | La última terminó bien (`synced_at`) |
+| `failed` | La última falló; lo importado se conserva y se reintenta (automática tras una hora, o con `POST /sync`) |
 
 ---
 
@@ -822,9 +834,41 @@ curl -i "http://localhost:8080/api/v1/music/artists/2x6kZekpNZMll7Uq3M6ar5/track
 #### 13.2. Álbumes de un Artista (`GET /api/v1/music/artists/{id}/albums?limit=`)
 Devuelve los álbumes y sencillos del artista, del más reciente al más antiguo (los álbumes antes que los sencillos del mismo año), con `image_url`. `limit` va de 1 a 50 (por defecto 20).
 
-La primera vez, y después una vez por semana, se piden a Spotify (`GET /v1/artists/{id}/albums`, sin recopilaciones ni apariciones, hasta 50) antes de responder. Si Spotify falla, se responden los que ya hay.
+La primera vez, y después una vez por semana, se piden a Spotify (`GET /v1/artists/{id}/albums`, sin recopilaciones ni apariciones, hasta 50) antes de responder. Si Spotify falla, se responden los que ya hay. La sincronización completa (13.3) trae todos, sin el tope de 50.
 
 **Respuesta (`200 OK`):** `{"count": n, "results": [Album…]}`. Cada álbum es como en el detalle (con `ratings`), sin `tracks`. `404` si el artista no existe.
+
+---
+
+#### 13.3. Sincronizar la Discografía (`POST /api/v1/music/artists/{id}/sync`)
+Encola la sincronización completa de la discografía desde Spotify (CAT-01) y responde enseguida; un worker la procesa en segundo plano, de una en una:
+
+1. Foto del artista, si le falta.
+2. Todos sus álbumes y sencillos (`album,single`, sin recopilaciones ni apariciones), sin tope.
+3. Las pistas de cada lanzamiento que aún no las tenga todas, enlazadas a su álbum. Una canción del CSV con el mismo `track_id` queda enlazada a su álbum y a su artista.
+
+Las canciones nuevas entran **sin embedding pendiente** (para no gastar la cuota de FreqBlog): pasan a pendientes cuando alguien abre su detalle o las califica o reseña. Para no gastar la cuota de Spotify que comparte con la búsqueda, el worker espacia sus llamadas 500 ms; Muse (57 lanzamientos) y The Weeknd (61) tardaron unos 26 s cada uno.
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/music/artists/c1000000-0000-0000-0000-000000000001/sync \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`202 Accepted`):** `{ "status": "queued" }`
+
+| `status` | Significado |
+| --- | --- |
+| `queued` | En cola (nueva, o ya lo estaba) |
+| `syncing` | En curso |
+| `fresh` | Sincronizada hace menos de 7 días: no se hace nada |
+
+El avance se sigue con `discography` en el detalle (13).
+
+**Errores:**
+- `401` sin token · `404` si el artista no existe.
+- `409`: artista del CSV que no se pudo identificar en Spotify.
+- `429` con `Retry-After`: más de 20 sincronizaciones pedidas por el usuario en 24 horas.
+- `503`: Spotify no está configurado, o hay 100 sincronizaciones en cola (con `Retry-After`).
 
 ---
 

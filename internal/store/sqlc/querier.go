@@ -20,6 +20,9 @@ type Querier interface {
 	// el resultado en la misma transacción (SKIP LOCKED: no espera filas que
 	// otra transacción tenga bloqueadas).
 	ClaimDueEmails(ctx context.Context, limit int32) ([]ClaimDueEmailsRow, error)
+	// ClaimNextCatalogSyncJob toma la siguiente sincronización en cola (las
+	// manuales primero) y la pasa a running.
+	ClaimNextCatalogSyncJob(ctx context.Context) (ClaimNextCatalogSyncJobRow, error)
 	// ConsumeEmailChangeToken es ConsumeEmailToken para email_change: además
 	// del usuario devuelve el correo nuevo que guarda el token.
 	ConsumeEmailChangeToken(ctx context.Context, tokenHash string) (ConsumeEmailChangeTokenRow, error)
@@ -29,6 +32,7 @@ type Querier interface {
 	// ConsumeSpotifyOAuthState borra el state y lo devuelve (un solo uso),
 	// también si ya venció: el servicio distingue el vencido del desconocido.
 	ConsumeSpotifyOAuthState(ctx context.Context, stateHash string) (ConsumeSpotifyOAuthStateRow, error)
+	CountActiveCatalogSyncJobs(ctx context.Context) (int64, error)
 	CountRecentEmailTokens(ctx context.Context, arg CountRecentEmailTokensParams) (int64, error)
 	// CountRecentPasswordAttempts devuelve los intentos fallidos de la última
 	// hora y el más antiguo de ellos (NOW() si no hay), que marca cuándo vuelve
@@ -37,6 +41,9 @@ type Querier interface {
 	CountReplies(ctx context.Context, parentID *uuid.UUID) (int64, error)
 	CountReviewsByTarget(ctx context.Context, arg CountReviewsByTargetParams) (int64, error)
 	CountSongs(ctx context.Context) (int64, error)
+	// CountUserCatalogSyncJobsSince cuenta las sincronizaciones manuales del
+	// usuario desde since y devuelve la más antigua (para Retry-After).
+	CountUserCatalogSyncJobsSince(ctx context.Context, arg CountUserCatalogSyncJobsSinceParams) (CountUserCatalogSyncJobsSinceRow, error)
 	// Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
 	// raíz y las respuestas siempre cuelgan de un raíz. Un raíz borrado con
 	// respuestas queda con deleted_at y content NULL. Se listan del más
@@ -75,12 +82,17 @@ type Querier interface {
 	// intentos disponibles y con el reintento ya vencido).
 	FilterArtistsForEnrichment(ctx context.Context, arg FilterArtistsForEnrichmentParams) ([]sql.NullString, error)
 	FilterSongsForLinking(ctx context.Context, arg FilterSongsForLinkingParams) ([]sql.NullString, error)
+	FinishCatalogSyncJob(ctx context.Context, arg FinishCatalogSyncJobParams) error
 	// Seguir es idempotente: un segundo POST no falla.
 	FollowUser(ctx context.Context, arg FollowUserParams) error
 	GetAlbum(ctx context.Context, arg GetAlbumParams) (GetAlbumRow, error)
 	GetArtist(ctx context.Context, arg GetArtistParams) (GetArtistRow, error)
 	// --- Importación desde Spotify (CatalogImporter, dentro de una transacción) ---
 	GetArtistIDBySpotifyID(ctx context.Context, spotifyID sql.NullString) (uuid.UUID, error)
+	// GetArtistSyncState resume las sincronizaciones del artista: la activa
+	// (si hay; '' si no), cuándo terminó la última exitosa (época Unix si
+	// nunca), y cómo y cuándo terminó la última ('' y época Unix si ninguna).
+	GetArtistSyncState(ctx context.Context, artistID uuid.UUID) (GetArtistSyncStateRow, error)
 	// Medianas del catálogo para imputar los audio features que FreqBlog
 	// devuelve nulos (speechiness, liveness y a veces instrumentalness).
 	GetCatalogFeatureMedians(ctx context.Context) (GetCatalogFeatureMediansRow, error)
@@ -127,6 +139,9 @@ type Querier interface {
 	// song_id / album_id / artist_id llega con valor; las comparaciones con NULL
 	// se descartan y queda la del índice único correspondiente.
 	GetUserRating(ctx context.Context, arg GetUserRatingParams) (Rating, error)
+	// InsertCatalogSyncJob encola una sincronización. Sin filas si el artista
+	// ya tiene una activa (en cola o en curso).
+	InsertCatalogSyncJob(ctx context.Context, arg InsertCatalogSyncJobParams) (uuid.UUID, error)
 	// new_email solo se envía con el propósito email_change (CHECK en la tabla).
 	InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error
 	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
@@ -155,6 +170,10 @@ type Querier interface {
 	// faltan pistas y que aún no se completaron, primero los álbumes (más
 	// pistas por llamada) y los más recientes.
 	ListAlbumsToFillByArtist(ctx context.Context, arg ListAlbumsToFillByArtistParams) ([]ListAlbumsToFillByArtistRow, error)
+	// --- CAT-01: resolución de artistas del CSV y embeddings diferidos ---
+	// ListArtistSongsForResolve devuelve las canciones del artista con
+	// track_id, de la más popular a la menos, para pedir a Spotify su artista.
+	ListArtistSongsForResolve(ctx context.Context, arg ListArtistSongsForResolveParams) ([]sql.NullString, error)
 	ListArtistsByIDs(ctx context.Context, ids []uuid.UUID) ([]ListArtistsByIDsRow, error)
 	// Las listas paginan con keyset sobre (created_at, id del otro usuario),
 	// del seguimiento más reciente al más antiguo. followed_by_me es si
@@ -210,6 +229,8 @@ type Querier interface {
 	MarkArtistAlbumsSynced(ctx context.Context, id uuid.UUID) error
 	// Backoff exponencial: retry_base_seconds · 2^intentos.
 	MarkArtistEnrichmentFailed(ctx context.Context, arg MarkArtistEnrichmentFailedParams) error
+	// MarkArtistResolveFailed programa el siguiente intento de resolución.
+	MarkArtistResolveFailed(ctx context.Context, arg MarkArtistResolveFailedParams) error
 	MarkArtistTracksSynced(ctx context.Context, id uuid.UUID) error
 	MarkEmailFailed(ctx context.Context, arg MarkEmailFailedParams) error
 	MarkEmailRetry(ctx context.Context, arg MarkEmailRetryParams) error
@@ -227,6 +248,9 @@ type Querier interface {
 	PurgeExpiredEmailTokens(ctx context.Context) (int64, error)
 	PurgeExpiredRevokedTokens(ctx context.Context) (int64, error)
 	PurgeExpiredSpotifyOAuthStates(ctx context.Context) (int64, error)
+	// PurgeOldCatalogSyncJobs borra el historial de más de 30 días (la
+	// frescura usa 7 días y el límite por usuario, 24 horas).
+	PurgeOldCatalogSyncJobs(ctx context.Context) (int64, error)
 	// PurgeOldOutbox borra los correos ya resueltos: contienen enlaces con token.
 	PurgeOldOutbox(ctx context.Context) (int64, error)
 	PurgeOldPasswordAttempts(ctx context.Context) (int64, error)
@@ -239,6 +263,9 @@ type Querier interface {
 	// listas hasta llenar el LIMIT pero entrega un orden aproximado; el CTE
 	// materializado lo reordena por distancia (patrón de la doc. de pgvector).
 	RecommendSimilarTracks(ctx context.Context, arg RecommendSimilarTracksParams) ([]RecommendSimilarTracksRow, error)
+	// RequeueRunningCatalogSyncJobs devuelve a la cola las que quedaron en
+	// curso cuando se detuvo el servidor.
+	RequeueRunningCatalogSyncJobs(ctx context.Context) (int64, error)
 	ReviewExists(ctx context.Context, id uuid.UUID) (bool, error)
 	RevokeAccessToken(ctx context.Context, arg RevokeAccessTokenParams) error
 	RevokeAllRefreshTokensByUser(ctx context.Context, userID uuid.UUID) error
@@ -276,9 +303,16 @@ type Querier interface {
 	// García") o de forma aproximada (<<%, tolera erratas). p es la consulta
 	// con %, _ y \ escapados para LIKE. Excluye a viewer_id.
 	SearchUsers(ctx context.Context, arg SearchUsersParams) ([]SearchUsersRow, error)
+	// SetArtistSpotifyID asigna el spotify_id resuelto a un artista que aún no
+	// lo tiene. Falla con unique_violation si otro artista ya lo tiene.
+	SetArtistSpotifyID(ctx context.Context, arg SetArtistSpotifyIDParams) (int64, error)
 	SetRefreshTokenReplacedBy(ctx context.Context, arg SetRefreshTokenReplacedByParams) error
 	// SoftDeleteComment deja el raíz como "comentario eliminado".
 	SoftDeleteComment(ctx context.Context, id uuid.UUID) (int64, error)
+	// UndeferSongEmbedding pasa una canción diferida (sin vector y sin
+	// pendiente) a pendiente y la devuelve para encolarla. Sin filas si no
+	// estaba diferida.
+	UndeferSongEmbedding(ctx context.Context, id int32) (UndeferSongEmbeddingRow, error)
 	UnfollowUser(ctx context.Context, arg UnfollowUserParams) error
 	UnlikeReview(ctx context.Context, arg UnlikeReviewParams) error
 	// --- Enriquecimiento con Spotify (imágenes de artistas y enlace de canciones del CSV) ---
@@ -307,6 +341,10 @@ type Querier interface {
 	// Una canción del CSV que ya tiene embedding conserva sus datos históricos;
 	// solo se completan los enlaces y el ISRC. pending_embedding queda TRUE solo
 	// si aún no hay vector.
+	// Con defer_embedding (sincronización completa, CAT-01) una canción nueva
+	// entra con pending_embedding = FALSE y sin vector ("diferida"): el worker
+	// de embeddings no la toma hasta que alguien la ve o la califica
+	// (UndeferSongEmbedding). Una existente conserva su estado.
 	UpsertSongFromSpotify(ctx context.Context, arg UpsertSongFromSpotifyParams) (UpsertSongFromSpotifyRow, error)
 	// Calificaciones (Fase 4). Un voto por usuario y objetivo: votar de nuevo
 	// reemplaza el puntaje. Hay un upsert por objetivo porque cada ON CONFLICT

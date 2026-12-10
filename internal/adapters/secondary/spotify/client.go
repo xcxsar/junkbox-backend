@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/xcxsar/junkbox-backend/internal/core/domain"
 )
 
@@ -42,6 +44,11 @@ type Config struct {
 	AccountsURL  string
 	APIURL       string
 	HTTPClient   *http.Client
+	// MinInterval, si es mayor que 0, separa cada petición HTTP (páginas y
+	// token incluidos) al menos este tiempo de la anterior. Lo usa el
+	// cliente de la sincronización de discografías (CAT-01) para no gastar
+	// la cuota de la app que comparte con la búsqueda.
+	MinInterval time.Duration
 }
 
 // Client es un cliente de Spotify seguro para uso concurrente. Cachea el
@@ -67,7 +74,29 @@ func New(cfg Config) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
+	if cfg.MinInterval > 0 {
+		paced := *httpClient
+		base := paced.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		paced.Transport = &pacedTransport{base: base, limiter: rate.NewLimiter(rate.Every(cfg.MinInterval), 1)}
+		httpClient = &paced
+	}
 	return &Client{cfg: cfg, http: httpClient}
+}
+
+// pacedTransport espera su turno antes de cada petición.
+type pacedTransport struct {
+	base    http.RoundTripper
+	limiter *rate.Limiter
+}
+
+func (t *pacedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := t.limiter.Wait(req.Context()); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
 }
 
 // APIError es una respuesta de error de Spotify.
@@ -144,7 +173,7 @@ func (c *Client) SearchAlbums(ctx context.Context, query string, limit int) ([]d
 
 // ArtistAlbums pagina GET /v1/artists/{id}/albums (álbumes y sencillos, sin
 // recopilaciones ni apariciones) de pageSize en pageSize hasta juntar
-// limit. Spotify los devuelve del más reciente al más antiguo.
+// limit o agotar la lista. Spotify los devuelve del más reciente al más antiguo.
 func (c *Client) ArtistAlbums(ctx context.Context, artistID string, limit int) ([]domain.ImportedAlbum, error) {
 	var out []domain.ImportedAlbum
 	for offset := 0; offset < limit; offset += pageSize {
@@ -161,7 +190,11 @@ func (c *Client) ArtistAlbums(ctx context.Context, artistID string, limit int) (
 		for _, a := range resp.Items {
 			out = append(out, a.toDomain())
 		}
-		if len(resp.Items) < n || resp.Next == nil {
+		// Spotify devuelve a veces páginas incompletas aunque haya más (con
+		// The Weeknd, 5 de 10 en el offset 10; CAT-01): solo se para cuando
+		// no hay página siguiente. El offset avanza de pageSize en pageSize,
+		// como el "next" de Spotify.
+		if resp.Next == nil || len(resp.Items) == 0 {
 			break
 		}
 	}

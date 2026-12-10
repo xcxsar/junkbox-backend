@@ -110,8 +110,26 @@ func runServer(cmd *cobra.Command) {
 	var provider ports.MusicProvider
 	enrich := services.SearchEnrichment{Budget: cfg.SearchEnrichBudget}
 	enrichDone := make(chan struct{})
+	syncDone := make(chan struct{})
+	var artistResolver *services.ArtistResolver
+	var syncWorker *services.DiscographySyncWorker
 	if cfg.SpotifyEnabled() {
 		spotifyClient := spotify.New(spotify.Config{ClientID: cfg.SpotifyClientID, ClientSecret: cfg.SpotifyClientSecret})
+		artistResolver = services.NewArtistResolver(spotifyClient, queries, importer)
+
+		// CAT-01: la sincronización completa de discografías usa un cliente
+		// propio (la misma app) que espacia sus llamadas 500 ms, para dejar
+		// cuota a la búsqueda. Sus canciones entran con el embedding diferido.
+		pacedClient := spotify.New(spotify.Config{ClientID: cfg.SpotifyClientID, ClientSecret: cfg.SpotifyClientSecret, MinInterval: 500 * time.Millisecond})
+		syncWorker = services.NewDiscographySyncWorker(queries, queries, importer, pacedClient,
+			services.NewCatalogEnricher(pacedClient, queries, importer, nil),
+			services.NewArtistResolver(pacedClient, queries, importer),
+			services.DiscographySyncWorkerConfig{})
+		go func() {
+			defer close(syncDone)
+			syncWorker.Run(ctx)
+		}()
+
 		provider = spotifyClient
 		enrich.Enricher = services.NewCatalogEnricher(spotifyClient, queries, importer, queue)
 		enrichWorker := services.NewCatalogEnrichmentWorker(enrich.Enricher, services.CatalogEnrichmentWorkerConfig{})
@@ -122,9 +140,13 @@ func runServer(cmd *cobra.Command) {
 		}()
 	} else {
 		close(enrichDone)
+		close(syncDone)
 		log.Println("aviso: sin SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET; la búsqueda será solo local")
 	}
 	musicSvc := services.NewMusicService(queries, importer, provider, queue, cfg.SearchFallbackThreshold, enrich)
+	if syncWorker != nil {
+		musicSvc.SetCatalogSync(artistResolver, queries)
+	}
 	profileSvc := services.NewProfileService(queries, cfg.UsernameChangeCooldown)
 
 	// 4b. Vinculación de la cuenta de Spotify del usuario (SPOT-01). El
@@ -191,6 +213,7 @@ func runServer(cmd *cobra.Command) {
 	// Los workers terminan de guardar su último lote antes de cerrar el pool.
 	<-workerDone
 	<-enrichDone
+	<-syncDone
 	<-outboxDone
 	<-suggestionsDone
 	log.Println("servidor detenido")
@@ -213,6 +236,7 @@ func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 			purge(ctx, "outbox de correo", q.PurgeOldOutbox)
 			purge(ctx, "intentos de contraseña", q.PurgeOldPasswordAttempts)
 			purge(ctx, "states de Spotify vencidos", q.PurgeExpiredSpotifyOAuthStates)
+			purge(ctx, "historial de sincronizaciones de discografía", q.PurgeOldCatalogSyncJobs)
 		}
 	}
 }
