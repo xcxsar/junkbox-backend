@@ -38,6 +38,9 @@ type ReviewStore interface {
 	CreateReview(ctx context.Context, arg sqlc.CreateReviewParams) (uuid.UUID, error)
 	GetReviewByID(ctx context.Context, arg sqlc.GetReviewByIDParams) (sqlc.GetReviewByIDRow, error)
 	GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	// GetUserReviewIDByTarget: la reseña del usuario sobre un objetivo
+	// (REV-02). sql.ErrNoRows si no la hay.
+	GetUserReviewIDByTarget(ctx context.Context, arg sqlc.GetUserReviewIDByTargetParams) (uuid.UUID, error)
 	ListReviewsByTarget(ctx context.Context, arg sqlc.ListReviewsByTargetParams) ([]sqlc.ListReviewsByTargetRow, error)
 	CountReviewsByTarget(ctx context.Context, arg sqlc.CountReviewsByTargetParams) (int64, error)
 	UpdateReview(ctx context.Context, arg sqlc.UpdateReviewParams) (int64, error)

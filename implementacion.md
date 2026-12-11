@@ -3542,3 +3542,24 @@ Me gusta, comentarios y seguidores ya existían (HOME-04, §17 del módulo socia
 | HTTP | `handlers_social.go` (`Save`, `Unsave`, `SavedReviews`), rutas en `router.go` (`/users/me/saved-reviews` antes de `/users/{id}`) |
 
 **Verificación:** unitarias (`social_service_test.go`, `feed_service_test.go`, `router_test.go`), `TestGuardadosContraPostgres` (`make test-db`), migración en ambos sentidos y prueba manual por la API (detalle en `docs/solicitudes.md`).
+
+---
+
+## 22. REV-02: Consultar Mi Reseña de un Objetivo
+
+`GET /reviews/my?target_type=&target_id=` y `review_id` en el `409` de `POST /reviews`. Decisiones en [`docs/solicitudes.md` (REV-02)](docs/solicitudes.md); contrato en el README (18 y 20.1).
+
+- **Consulta:** `GetUserReviewIDByTarget` (`reviews.sql`) devuelve el `id` con el mismo filtro de objetivo que `GetUserRating`. El planificador usa `idx_reviews_user_id` y filtra entre las reseñas del usuario, que son pocas.
+- **`ReviewService.GetMine`:** resuelve el objetivo (`ResolveTarget`: `400` si es inválido, `404 ErrNotFound` si no existe) y busca el `id`. Sin fila devuelve `ErrReviewNotFoundForTarget`, que da un `404` con su propio mensaje. Con fila delega en `Get`, así que la respuesta es la del endpoint 20. Si la reseña se borra entre las dos lecturas, también responde `ErrReviewNotFoundForTarget`.
+- **`409` con `id`:** ante la violación del índice único, `Create` busca la existente con la misma consulta y devuelve `*domain.ReviewExistsError{ReviewID}`. Su método `Is` lo hace igual a `ErrReviewAlreadyExists`, así que el código que comparaba con ese error sigue funcionando. `writeServiceError` lo traduce a `dto.ReviewConflictResponse`. Si la existente no se puede leer, el `409` sale sin `review_id`.
+- **Ruta:** `/reviews/my` va antes de `/reviews/{id}`; chi prefiere la ruta fija de todos modos.
+
+| Capa | Archivo |
+|---|---|
+| Query | `db/queries/reviews.sql` (`GetUserReviewIDByTarget`) |
+| Dominio | `domain/review.go` (`ErrReviewNotFoundForTarget`, `ReviewExistsError`) |
+| Puerto | `ReviewStore` en `ports/review_ports.go` |
+| Servicio | `review_service.go` (`GetMine`, `existingReview`) |
+| HTTP | `handlers_reviews.go` (`Mine`), `handlers_auth.go` (mapeo de errores, `msgReviewExists`), `dto/auth_dto.go` (`ReviewConflictResponse`), `router.go` |
+
+**Verificación:** unitarias (`review_service_test.go`, `handlers_reviews_mine_test.go`, `router_test.go`), `TestMiResenaContraPostgres` (`make test-db`) y prueba manual por la API (detalle en `docs/solicitudes.md`).

@@ -359,6 +359,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `DELETE` | `/api/v1/ratings/{id}` | Bearer | Elimina un voto del usuario |
 | `POST` | `/api/v1/reviews` | Bearer | Publica la reseña del usuario (una por objetivo) |
 | `GET` | `/api/v1/reviews` | Bearer | Reseñas de una canción, álbum o artista, paginadas |
+| `GET` | `/api/v1/reviews/my` | Bearer | Reseña del usuario autenticado sobre una canción, álbum o artista |
 | `GET` | `/api/v1/reviews/{id}` | Bearer | Detalle de una reseña con su autor y el voto del autor |
 | `PUT` | `/api/v1/reviews/{id}` | Bearer | Edita una reseña del usuario |
 | `DELETE` | `/api/v1/reviews/{id}` | Bearer | Elimina una reseña del usuario |
@@ -1012,7 +1013,11 @@ curl -i -X DELETE http://localhost:8080/api/v1/ratings/e5000000-0000-0000-0000-0
 #### 18. Publicar Reseña (`POST /api/v1/reviews`)
 Publica la reseña del usuario sobre una canción, un álbum o un artista. Se puede reseñar sin calificar.
 
-`target.summary` trae el resumen del objetivo para pintar la tarjeta sin otra petición: una canción como en la búsqueda (con `album_image_url` y `artist_image_url`), un álbum como en el detalle de álbum (sin `tracks` ni `ratings`) o un artista como en su detalle (sin `ratings`). Las imágenes que faltan se piden a Spotify antes de responder, igual que en el detalle de canción. Si el objetivo ya no existe, `summary` no aparece. El puntaje que acompaña a la reseña (`rating_score`) es el voto actual del autor sobre el mismo objetivo, o `null` si no lo ha calificado. Cada usuario puede publicar una sola reseña por objetivo: una segunda responde `409`, y para cambiarla se usa el endpoint 21.
+`target.summary` trae el resumen del objetivo para pintar la tarjeta sin otra petición: una canción como en la búsqueda (con `album_image_url` y `artist_image_url`), un álbum como en el detalle de álbum (sin `tracks` ni `ratings`) o un artista como en su detalle (sin `ratings`). Las imágenes que faltan se piden a Spotify antes de responder, igual que en el detalle de canción. Si el objetivo ya no existe, `summary` no aparece. El puntaje que acompaña a la reseña (`rating_score`) es el voto actual del autor sobre el mismo objetivo, o `null` si no lo ha calificado. Cada usuario puede publicar una sola reseña por objetivo: una segunda responde `409` con el `id` de la que ya existe, y para cambiarla se usa el endpoint 21 con ese `id`:
+
+```json
+{ "error": "ya publicaste una reseña para este objetivo; edítala con PUT", "review_id": "f5000000-0000-0000-0000-000000000001" }
+```
 
 **Cuerpo de la petición (JSON):**
 - `target_type` (string, obligatorio): `"song"`, `"album"` o `"artist"`.
@@ -1154,6 +1159,23 @@ curl -i -X GET http://localhost:8080/api/v1/reviews/f5000000-0000-0000-0000-0000
 ```
 
 **Respuesta (`200 OK`):** el mismo objeto que devuelve el endpoint 18.
+
+---
+
+#### 20.1. Consultar Mi Reseña (`GET /api/v1/reviews/my`)
+Obtiene la reseña del usuario autenticado sobre un objetivo (REV-02), como `GET /ratings/my` para los votos. Recibe `target_type` y `target_id` como query params, con el mismo formato que en el endpoint 15. Sirve, por ejemplo, para editar la reseña propia sin recorrer `GET /reviews`.
+
+```bash
+curl -s "http://localhost:8080/api/v1/reviews/my?target_type=song&target_id=10924" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):** el mismo objeto que el endpoint 20.
+
+**Errores:**
+- `404 { "error": "no has publicado una reseña de este objetivo" }`: el objetivo existe, pero el usuario no lo ha reseñado.
+- `404 { "error": "no encontrado" }`: el objetivo no existe.
+- `400`: `target_type` o `target_id` inválidos.
 
 ---
 
@@ -1751,7 +1773,7 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 - `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, contraseña incorrecta al pedir un cambio de correo, contraseña actual incorrecta al cambiarla (`"la contraseña actual es incorrecta"`, que no indica sesión expirada), o token de correo (recuperación, verificación o cambio de correo) inválido, usado o expirado.
 - `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario.
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
-- `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo.
+- `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo (con `review_id`, endpoint 18).
 - `429 Too Many Requests`: cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla. Incluye la cabecera `Retry-After` (segundos).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).

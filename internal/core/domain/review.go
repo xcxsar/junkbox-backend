@@ -15,7 +15,22 @@ var (
 	// ErrReviewAlreadyExists: el usuario ya reseñó ese objetivo; se edita
 	// con PUT /reviews/{id}.
 	ErrReviewAlreadyExists = errors.New("social: ya existe una reseña del usuario para este objetivo")
+	// ErrReviewNotFoundForTarget: el usuario no ha reseñado ese objetivo
+	// (GET /reviews/my, REV-02). 404, con un mensaje distinto al de un
+	// objetivo inexistente.
+	ErrReviewNotFoundForTarget = errors.New("social: el usuario no ha reseñado este objetivo")
 )
+
+// ReviewExistsError es el 409 de publicar una segunda reseña sobre el mismo
+// objetivo (REV-02): lleva el id de la que ya existe para editarla con
+// PUT /reviews/{id}. errors.Is(err, ErrReviewAlreadyExists) sigue valiendo.
+type ReviewExistsError struct {
+	ReviewID uuid.UUID
+}
+
+func (e *ReviewExistsError) Error() string { return ErrReviewAlreadyExists.Error() }
+
+func (e *ReviewExistsError) Is(target error) bool { return target == ErrReviewAlreadyExists }
 
 // Tipos de objetivo que se pueden calificar y reseñar.
 const (

@@ -86,6 +86,7 @@ func TestRatingsYReviewsRequierenBearer(t *testing.T) {
 	routes := []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/ratings"},
 		{http.MethodGet, "/api/v1/ratings/my"},
+		{http.MethodGet, "/api/v1/reviews/my"},
 		{http.MethodDelete, "/api/v1/ratings/e5000000-0000-0000-0000-000000000001"},
 		{http.MethodPost, "/api/v1/reviews"},
 		{http.MethodGet, "/api/v1/reviews"},

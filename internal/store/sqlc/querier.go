@@ -147,6 +147,9 @@ type Querier interface {
 	// song_id / album_id / artist_id llega con valor; las comparaciones con NULL
 	// se descartan y queda la del índice único correspondiente.
 	GetUserRating(ctx context.Context, arg GetUserRatingParams) (Rating, error)
+	// GetUserReviewIDByTarget devuelve el id de la reseña del usuario sobre un
+	// objetivo (REV-02). Usa los índices únicos parciales (objetivo, user_id).
+	GetUserReviewIDByTarget(ctx context.Context, arg GetUserReviewIDByTargetParams) (uuid.UUID, error)
 	// InsertCatalogSyncJob encola una sincronización. Sin filas si el artista
 	// ya tiene una activa (en cola o en curso).
 	InsertCatalogSyncJob(ctx context.Context, arg InsertCatalogSyncJobParams) (uuid.UUID, error)

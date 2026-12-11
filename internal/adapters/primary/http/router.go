@@ -110,6 +110,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 			if opts.Reviews != nil {
 				r.Post("/reviews", opts.Reviews.Create)
 				r.Get("/reviews", opts.Reviews.List)
+				// Ruta fija: chi la prefiere a /reviews/{id}.
+				r.Get("/reviews/my", opts.Reviews.Mine)
 				r.Get("/reviews/{id}", opts.Reviews.Get)
 				r.Put("/reviews/{id}", opts.Reviews.Update)
 				r.Delete("/reviews/{id}", opts.Reviews.Delete)

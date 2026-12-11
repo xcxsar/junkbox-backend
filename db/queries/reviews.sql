@@ -71,5 +71,15 @@ WHERE id = sqlc.arg(id);
 -- name: DeleteReview :execrows
 DELETE FROM reviews WHERE id = $1;
 
+-- GetUserReviewIDByTarget devuelve el id de la reseña del usuario sobre un
+-- objetivo (REV-02). Usa los índices únicos parciales (objetivo, user_id).
+-- name: GetUserReviewIDByTarget :one
+SELECT id
+FROM reviews
+WHERE user_id = sqlc.arg(user_id)
+  AND (song_id = sqlc.narg(song_id)::int
+       OR album_id = sqlc.narg(album_id)::uuid
+       OR artist_id = sqlc.narg(artist_id)::uuid);
+
 -- name: GetReviewOwner :one
 SELECT user_id FROM reviews WHERE id = $1;

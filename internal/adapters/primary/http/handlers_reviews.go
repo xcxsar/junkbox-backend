@@ -90,6 +90,24 @@ func (h *ReviewHandler) Get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, review)
 }
 
+// Mine: GET /api/v1/reviews/my?target_type=&target_id= (REV-02). La reseña
+// del usuario sobre el objetivo, como en GET /reviews/{id}; 404 si no la
+// hay (o si el objetivo no existe), como GET /ratings/my.
+func (h *ReviewHandler) Mine(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	q := r.URL.Query()
+	review, err := h.reviews.GetMine(r.Context(), claims.UserID, q.Get("target_type"), q.Get("target_id"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, review)
+}
+
 // Update: PUT /api/v1/reviews/{id}
 func (h *ReviewHandler) Update(w http.ResponseWriter, r *http.Request) {
 	claims, ok := middleware.ClaimsFromContext(r.Context())

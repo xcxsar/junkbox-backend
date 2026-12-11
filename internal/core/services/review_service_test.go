@@ -156,6 +156,22 @@ func (f *fakeReviews) GetReviewByID(_ context.Context, arg sqlc.GetReviewByIDPar
 	return r, nil
 }
 
+// GetUserReviewIDByTarget busca la reseña del usuario sobre el objetivo
+// (REV-02).
+func (f *fakeReviews) GetUserReviewIDByTarget(_ context.Context, arg sqlc.GetUserReviewIDByTargetParams) (uuid.UUID, error) {
+	for id, r := range f.rows {
+		if r.UserID != arg.UserID {
+			continue
+		}
+		if (arg.SongID.Valid && r.SongID == arg.SongID) ||
+			(arg.AlbumID != nil && r.AlbumID != nil && *r.AlbumID == *arg.AlbumID) ||
+			(arg.ArtistID != nil && r.ArtistID != nil && *r.ArtistID == *arg.ArtistID) {
+			return id, nil
+		}
+	}
+	return uuid.Nil, sql.ErrNoRows
+}
+
 func (f *fakeReviews) GetReviewOwner(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
 	r, ok := f.rows[id]
 	if !ok {
@@ -332,11 +348,72 @@ func TestCreateReviewValidaLongitudes(t *testing.T) {
 
 func TestCreateReviewDuplicada(t *testing.T) {
 	store := newFakeReviews()
-	store.createErr = uniqueViolation{}
 	svc := NewReviewService(store, &fakeResolver{target: domain.Target{SongID: 1}}, nil)
-	_, err := svc.Create(context.Background(), uuid.New(), domain.TargetSong, "1", ReviewInput{Content: "otra reseña"})
-	if !errors.Is(err, domain.ErrReviewAlreadyExists) {
-		t.Fatalf("esperaba ErrReviewAlreadyExists, obtuve %v", err)
+	me := uuid.New()
+	first, err := svc.Create(context.Background(), me, domain.TargetSong, "1", ReviewInput{Content: "primera reseña"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// REV-02: el 409 trae el id de la reseña que ya existe.
+	store.createErr = uniqueViolation{}
+	_, err = svc.Create(context.Background(), me, domain.TargetSong, "1", ReviewInput{Content: "otra reseña"})
+	var exists *domain.ReviewExistsError
+	if !errors.Is(err, domain.ErrReviewAlreadyExists) || !errors.As(err, &exists) || exists.ReviewID != first.ID {
+		t.Fatalf("esperaba ReviewExistsError con %s, obtuve %v", first.ID, err)
+	}
+
+	// Si no se puede leer la existente, sigue siendo un 409 (sin id).
+	_, err = svc.Create(context.Background(), uuid.New(), domain.TargetSong, "1", ReviewInput{Content: "otra reseña"})
+	if !errors.Is(err, domain.ErrReviewAlreadyExists) || errors.As(err, &exists) {
+		t.Fatalf("sin reseña que leer: esperaba ErrReviewAlreadyExists sin id, obtuve %v", err)
+	}
+}
+
+// --- REV-02: mi reseña de un objetivo ---
+
+func TestGetMineReview(t *testing.T) {
+	store := newFakeReviews()
+	summaries := &fakeSummarizer{}
+	resolver := &fakeResolver{target: domain.Target{SongID: 7}}
+	svc := NewReviewService(store, resolver, summaries)
+	ctx := context.Background()
+	me, other := uuid.New(), uuid.New()
+
+	// Otro usuario reseñó la canción; yo no.
+	if _, err := svc.Create(ctx, other, domain.TargetSong, "7", ReviewInput{Content: "la de otro"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetMine(ctx, me, domain.TargetSong, "7"); !errors.Is(err, domain.ErrReviewNotFoundForTarget) {
+		t.Fatalf("sin reseña propia: %v", err)
+	}
+
+	mine, err := svc.Create(ctx, me, domain.TargetSong, "7", ReviewInput{Content: "la mía"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetMine(ctx, me, domain.TargetSong, "7")
+	if err != nil || got.ID != mine.ID || got.Content != "la mía" || got.Author.ID != me {
+		t.Fatalf("GetMine = %+v, %v", got, err)
+	}
+	if store.lastViewer != me || got.Target.Summary == nil {
+		t.Errorf("debe verse como GET /reviews/{id}: viewer %v, summary %v", store.lastViewer, got.Target.Summary)
+	}
+	// La de un álbum con el mismo número no cuenta.
+	resolver.target = domain.Target{AlbumID: uuid.New()}
+	if _, err := svc.GetMine(ctx, me, domain.TargetAlbum, "x"); !errors.Is(err, domain.ErrReviewNotFoundForTarget) {
+		t.Errorf("otro objetivo: %v", err)
+	}
+
+	// Objetivo inexistente o parámetros inválidos: lo que diga el resolver.
+	resolver.err = domain.ErrNotFound
+	if _, err := svc.GetMine(ctx, me, domain.TargetSong, "999"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("objetivo inexistente: %v", err)
+	}
+	resolver.err = domain.NewValidationError("target_type inválido")
+	var validation *domain.ValidationError
+	if _, err := svc.GetMine(ctx, me, "playlist", "1"); !errors.As(err, &validation) {
+		t.Errorf("tipo inválido: %v", err)
 	}
 }
 

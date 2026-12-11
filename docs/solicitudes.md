@@ -1488,3 +1488,56 @@ En toda reseña (18–21, 24 y el listado), `saved_by_me` es ahora real.
   - `updated_at` no cambió;
   - el lector tiene 1 guardado (con `saved_at` y `target.summary`) y el autor 0; "Siguiendo" refleja `saved_by_me`;
   - quitar (dos veces) → `200`; guardar una reseña inexistente → `404`.
+
+---
+
+### REV-02 · Consultar mi reseña de un objetivo
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-10
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+Para editar la reseña propia (o tras un `409` al publicar) el frontend necesita su `id`, pero solo existía `GET /reviews?target…`, paginado de 50 en 50. Se pidió `GET /api/v1/reviews/my?target_type=&target_id=` → `200 Review` o `404`, igual que `/ratings/my`. Mientras tanto, el frontend recorría todas las páginas de `GET /reviews` buscando su `author.id`.
+
+#### Decisión
+
+Decisiones tomadas el 2026-12-10:
+
+| Tema | Decisión |
+| --- | --- |
+| Ruta | `GET /reviews/my`, por simetría con `/ratings/my` |
+| Respuesta | El mismo objeto que `GET /reviews/{id}` (con `target.summary`, `rating_score`, contadores, `liked_by_me` y `saved_by_me`) |
+| Dos `404` | El mismo código, con mensajes distintos: "no has publicado una reseña de este objetivo" (el objetivo existe) o "no encontrado" (el objetivo no existe) |
+| `409` al publicar | Ahora trae `review_id`, el `id` de la reseña que ya existe. Es aditivo: `error` no cambia |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 18 y 20.1).
+
+| Caso | Respuesta |
+| --- | --- |
+| `GET /api/v1/reviews/my?target_type=&target_id=` con reseña | `200 Review` |
+| Sin reseña propia del objetivo | `404 { "error": "no has publicado una reseña de este objetivo" }` |
+| Objetivo inexistente | `404 { "error": "no encontrado" }` |
+| `target_type` o `target_id` inválidos | `400` |
+| `POST /api/v1/reviews` repetida | `409 { "error": "…edítala con PUT", "review_id": "…" }` |
+
+#### Qué tiene que hacer el frontend
+
+1. **Quitar la alternativa de §8** (recorrer `GET /reviews` buscando `author.id`).
+2. Para editar la reseña propia, pedir `GET /reviews/my?target_type=&target_id=`. Un `404` significa que no hay reseña: el frontend solo debe mirar el código, los mensajes son orientativos.
+3. Tras un `409` al publicar, usar `review_id` de la respuesta para ir al `PUT /reviews/{id}`, sin otra llamada.
+
+#### Verificación
+
+- `go test -race ./...`:
+  - `review_service_test.go`: encontrada, sin reseña propia aunque otro usuario sí la tenga, otro objetivo, objetivo inexistente, tipo inválido, y el `409` con y sin `id` recuperable.
+  - `handlers_reviews_mine_test.go`: Bearer, `/reviews/my` no cae en `/reviews/{id}`, los dos mensajes del `404`, el `400` y el cuerpo del `409`.
+- `make test-db`: `TestMiResenaContraPostgres`, con los servicios reales: canción, álbum y artista; la reseña de otro usuario y la de otro objetivo no se confunden; el `409` lleva el `id` real. La consulta usa el índice por `user_id` (`EXPLAIN`).
+- Prueba manual por la API, con un usuario temporal (borrado al terminar):
+  - sin reseña → `404` con su mensaje;
+  - publicar y consultar → misma reseña, con `target.summary`;
+  - publicar otra vez → `409` con el `review_id` correcto;
+  - objetivo inexistente → `404 "no encontrado"`; tipo inválido o sin `target_id` → `400`;
+  - `GET /reviews/{id}` sigue igual.

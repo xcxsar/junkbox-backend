@@ -83,3 +83,10 @@ type AuthResponse struct {
 type ErrorResponse struct {
 	Error string `json:"error"`
 }
+
+// ReviewConflictResponse es el 409 de POST /reviews cuando el usuario ya
+// reseñó el objetivo (REV-02): trae el id de la reseña existente.
+type ReviewConflictResponse struct {
+	Error    string `json:"error"`
+	ReviewID string `json:"review_id"`
+}

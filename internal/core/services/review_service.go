@@ -45,8 +45,9 @@ type ReviewInput struct {
 	Content string
 }
 
-// Create publica la reseña del usuario sobre el objetivo.
-// ErrReviewAlreadyExists si ya reseñó ese objetivo.
+// Create publica la reseña del usuario sobre el objetivo. Si ya reseñó ese
+// objetivo devuelve *domain.ReviewExistsError (con el id de la existente),
+// que también es ErrReviewAlreadyExists.
 func (s *ReviewService) Create(ctx context.Context, userID uuid.UUID, targetType, targetID string, in ReviewInput) (*domain.Review, error) {
 	title, content, err := normalizeReview(in)
 	if err != nil {
@@ -67,11 +68,45 @@ func (s *ReviewService) Create(ctx context.Context, userID uuid.UUID, targetType
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			return nil, domain.ErrReviewAlreadyExists
+			return nil, s.existingReview(ctx, userID, songID, albumID, artistID)
 		}
 		return nil, fmt.Errorf("reviews: crear reseña: %w", err)
 	}
 	return s.Get(ctx, userID, id)
+}
+
+// existingReview arma el 409 con el id de la reseña que ya existe. Si no se
+// puede leer (p. ej. se borró justo después), se responde el 409 sin id.
+func (s *ReviewService) existingReview(ctx context.Context, userID uuid.UUID, songID sql.NullInt32, albumID, artistID *uuid.UUID) error {
+	id, err := s.reviews.GetUserReviewIDByTarget(ctx, sqlc.GetUserReviewIDByTargetParams{UserID: userID, SongID: songID, AlbumID: albumID, ArtistID: artistID})
+	if err != nil {
+		return domain.ErrReviewAlreadyExists
+	}
+	return &domain.ReviewExistsError{ReviewID: id}
+}
+
+// GetMine devuelve la reseña del usuario sobre el objetivo, como Get
+// (REV-02). ErrNotFound si el objetivo no existe y
+// ErrReviewNotFoundForTarget si no lo ha reseñado.
+func (s *ReviewService) GetMine(ctx context.Context, userID uuid.UUID, targetType, targetID string) (*domain.Review, error) {
+	target, err := s.targets.ResolveTarget(ctx, targetType, targetID)
+	if err != nil {
+		return nil, err
+	}
+	songID, albumID, artistID := targetArgs(target)
+	id, err := s.reviews.GetUserReviewIDByTarget(ctx, sqlc.GetUserReviewIDByTargetParams{UserID: userID, SongID: songID, AlbumID: albumID, ArtistID: artistID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrReviewNotFoundForTarget
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reviews: buscar mi reseña: %w", err)
+	}
+	review, err := s.Get(ctx, userID, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		// Se borró entre las dos lecturas.
+		return nil, domain.ErrReviewNotFoundForTarget
+	}
+	return review, err
 }
 
 // Get devuelve una reseña con su autor, el voto del autor, el resumen de su

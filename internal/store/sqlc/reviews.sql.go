@@ -172,6 +172,36 @@ func (q *Queries) GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 	return user_id, err
 }
 
+const getUserReviewIDByTarget = `-- name: GetUserReviewIDByTarget :one
+SELECT id
+FROM reviews
+WHERE user_id = $1
+  AND (song_id = $2::int
+       OR album_id = $3::uuid
+       OR artist_id = $4::uuid)
+`
+
+type GetUserReviewIDByTargetParams struct {
+	UserID   uuid.UUID     `json:"user_id"`
+	SongID   sql.NullInt32 `json:"song_id"`
+	AlbumID  *uuid.UUID    `json:"album_id"`
+	ArtistID *uuid.UUID    `json:"artist_id"`
+}
+
+// GetUserReviewIDByTarget devuelve el id de la reseña del usuario sobre un
+// objetivo (REV-02). Usa los índices únicos parciales (objetivo, user_id).
+func (q *Queries) GetUserReviewIDByTarget(ctx context.Context, arg GetUserReviewIDByTargetParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, getUserReviewIDByTarget,
+		arg.UserID,
+		arg.SongID,
+		arg.AlbumID,
+		arg.ArtistID,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listReviewsByTarget = `-- name: ListReviewsByTarget :many
 SELECT
     r.id, r.user_id, r.song_id, r.album_id, r.artist_id, r.title, r.content,
