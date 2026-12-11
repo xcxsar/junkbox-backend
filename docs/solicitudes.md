@@ -1596,3 +1596,29 @@ Formato completo en el README (endpoint 13). `GET /api/v1/music/artists/{id}` a�
   - Muse: 57 y 352;
   - Hoke: 15 y 21;
   - la búsqueda no trae los contadores.
+
+---
+
+### LANDING-01 · Portadas públicas para la landing
+
+- **Estado:** No necesaria (cerrada) · **Fecha:** 2026-12-10
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+El fondo de la landing muestra unas 40 carátulas, pero quien la ve no tiene sesión y todos los endpoints del catálogo exigen Bearer. Se pidió `GET /api/v1/public/covers?limit=40`, sin autenticación y cacheable, que devolviera álbumes con imagen variados (por popularidad o al azar): `200 { "covers": [ { "title", "artist_name", "image_url" } ] }`, con `400` si `limit` estaba fuera de rango. Mientras tanto, el frontend usaba una lista fija de 40 carátulas de la base, recopiladas el 2026-11-11, en `FrontEnd/src/features/landing/data/landingCovers.ts`.
+
+#### Decisión
+
+No se implementa. Por decisión del propietario (2026-12-10), **la lista de álbumes de la landing es fija siempre**: la lista estática del frontend deja de ser una alternativa provisional y pasa a ser la solución definitiva.
+
+Con eso, además, no hay ningún endpoint del catálogo sin autenticación. Todos siguen exigiendo Bearer.
+
+#### Qué tiene que hacer el frontend
+
+1. Mantener `landingCovers.ts` como fuente de las carátulas y quitar cualquier referencia a la alternativa o a `GET /public/covers`.
+2. Si se quiere cambiar alguna carátula, se edita esa lista a mano.
+
+#### Verificación
+
+- Sin cambios de código.
