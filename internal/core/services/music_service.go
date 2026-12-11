@@ -446,6 +446,11 @@ func (s *MusicService) GetArtist(ctx context.Context, id string) (*domain.Artist
 	if artist.Ratings, err = s.detailRatings(ctx, domain.Target{Type: domain.TargetArtist, ArtistID: artist.ID}); err != nil {
 		return nil, err
 	}
+	counts, err := s.catalog.GetArtistCatalogCounts(ctx, artist.ID)
+	if err != nil {
+		return nil, fmt.Errorf("music: contar el catálogo del artista: %w", err)
+	}
+	artist.ReleasesCount, artist.TracksCount = &counts.ReleasesCount, &counts.TracksCount
 	artist.Discography = s.discography(ctx, artist)
 	return artist, nil
 }

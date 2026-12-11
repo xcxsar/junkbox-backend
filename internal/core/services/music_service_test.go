@@ -56,6 +56,16 @@ type fakeCatalog struct {
 	distribution  map[float64]int32
 	distErr       error
 	distributions int
+
+	// ART-01: contadores del catálogo del artista y cuántas veces se pidieron.
+	catalogCounts    sqlc.GetArtistCatalogCountsRow
+	catalogCountsErr error
+	catalogCountsN   int
+}
+
+func (f *fakeCatalog) GetArtistCatalogCounts(context.Context, uuid.UUID) (sqlc.GetArtistCatalogCountsRow, error) {
+	f.catalogCountsN++
+	return f.catalogCounts, f.catalogCountsErr
 }
 
 func (f *fakeCatalog) distRows() map[float64]int32 {

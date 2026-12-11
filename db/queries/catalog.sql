@@ -407,3 +407,13 @@ UPDATE song_metadata
 SET pending_embedding = TRUE
 WHERE id = $1 AND embedding IS NULL AND pending_embedding = FALSE
 RETURNING track_id, isrc, embedding_attempts;
+
+-- GetArtistCatalogCounts cuenta los lanzamientos (álbumes y sencillos) y
+-- las canciones del artista en el catálogo de Junkbox, para el detalle
+-- (ART-01). Son los mismos conjuntos que listan /artists/{id}/albums y
+-- /tracks, sin su tope de 50. Usan idx_albums_artist_id e
+-- idx_song_metadata_artist_id.
+-- name: GetArtistCatalogCounts :one
+SELECT
+    (SELECT count(*) FROM albums al WHERE al.artist_id = sqlc.arg(artist_id)::uuid) AS releases_count,
+    (SELECT count(*) FROM song_metadata s WHERE s.artist_id = sqlc.arg(artist_id)::uuid) AS tracks_count;

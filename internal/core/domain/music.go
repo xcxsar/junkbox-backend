@@ -136,6 +136,11 @@ type Artist struct {
 	ImageURL   *string      `json:"image_url"`
 	CreatedAt  time.Time    `json:"created_at"`
 	Ratings    *RatingStats `json:"ratings,omitempty"`
+	// ReleasesCount y TracksCount son los lanzamientos y las canciones del
+	// artista en el catálogo de Junkbox; solo en GET /music/artists/{id}
+	// (ART-01).
+	ReleasesCount *int64 `json:"releases_count,omitempty"`
+	TracksCount   *int64 `json:"tracks_count,omitempty"`
 	// Discography solo se llena en GET /music/artists/{id} (CAT-01), y solo
 	// si Spotify está configurado.
 	Discography *DiscographyStatus `json:"discography,omitempty"`

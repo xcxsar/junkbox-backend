@@ -809,6 +809,8 @@ Obtiene los datos del artista (géneros, popularidad, imagen y `ratings`) por ID
 
 Un artista del CSV sin `spotify_id` se identifica en Spotify en ese momento (CAT-01): se pide `GET /v1/tracks/{track_id}` de hasta 3 de sus canciones más populares y se toma el artista principal de la primera cuyo nombre coincida (sin distinguir mayúsculas ni tildes). Si ninguna coincide, no se reintenta en 7 días. Lo mismo pasa en `/albums`, `/tracks` y `/sync` (13.1 a 13.3).
 
+`releases_count` y `tracks_count` (solo en este endpoint) son los lanzamientos (álbumes y sencillos) y las canciones del artista en el catálogo de Junkbox. Son los mismos conjuntos que listan 13.1 y 13.2, pero sin su tope de 50. Crecen cuando la sincronización de la discografía importa más (13.3). El artista no trae ubicación ni oyentes mensuales: la API de Spotify no los da (ART-01).
+
 `discography` (solo en este endpoint y solo con Spotify configurado) es el estado de la sincronización completa de la discografía (13.3). Abrir el detalle la encola automáticamente si el artista tiene `spotify_id`, no se sincronizó en los últimos 7 días, no falló en la última hora y hay menos de 20 en cola.
 
 ```bash
@@ -831,6 +833,8 @@ curl -i -X GET "http://localhost:8080/api/v1/music/artists/74KM79TiuVKeVCqs8QtB0
     "average": null,
     "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 0, "4.5": 0, "5": 0 }
   },
+  "releases_count": 61,
+  "tracks_count": 400,
   "discography": { "status": "done", "synced_at": "2026-12-10T05:29:19Z" }
 }
 ```

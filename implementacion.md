@@ -3563,3 +3563,22 @@ Me gusta, comentarios y seguidores ya existían (HOME-04, §17 del módulo socia
 | HTTP | `handlers_reviews.go` (`Mine`), `handlers_auth.go` (mapeo de errores, `msgReviewExists`), `dto/auth_dto.go` (`ReviewConflictResponse`), `router.go` |
 
 **Verificación:** unitarias (`review_service_test.go`, `handlers_reviews_mine_test.go`, `router_test.go`), `TestMiResenaContraPostgres` (`make test-db`) y prueba manual por la API (detalle en `docs/solicitudes.md`).
+
+---
+
+## 23. ART-01: Contadores del Catálogo del Artista
+
+Producto decidió no mostrar ubicación ni oyentes mensuales: Spotify no los da y las fuentes externas se descartaron por ahora (decisión y alternativas en [`docs/solicitudes.md` (ART-01)](docs/solicitudes.md)). Lo único nuevo son `releases_count` y `tracks_count` en `GET /music/artists/{id}`.
+
+- **`GetArtistCatalogCounts`** (`catalog.sql`) hace dos `count(*)` con subconsultas, sobre `albums.artist_id` y `song_metadata.artist_id`. Usan `idx_albums_artist_id` y `idx_song_metadata_artist_id`, la segunda con *index only scan*: ≈ 1,7 ms con The Weeknd (61 y 400). Cuentan los mismos conjuntos que `ListAlbumsByArtist` y `ListTracksByArtist`, sin el tope de 50.
+- **Solo en el detalle:** `MusicService.GetArtist` los añade después del reparto de votos. `artist()`, que también usan `SummarizeTarget` y la búsqueda, no los consulta. Los campos son punteros con `omitempty`, así que fuera del detalle no aparecen.
+- **Sin caché ni columnas desnormalizadas:** la consulta es barata y así los números siempre coinciden con lo que importó la última sincronización (CAT-01).
+
+| Capa | Archivo |
+|---|---|
+| Query | `db/queries/catalog.sql` (`GetArtistCatalogCounts`) |
+| Dominio | `domain/music.go` (`Artist.ReleasesCount`, `Artist.TracksCount`) |
+| Puerto | `CatalogStore` en `ports/music_ports.go` |
+| Servicio | `music_service.go` (`GetArtist`) |
+
+**Verificación:** `TestGetArtistTraeContadoresDelCatalogo` (unitaria), `TestContadoresDelArtistaContraPostgres` (`make test-db`), `EXPLAIN ANALYZE` y prueba manual por la API (detalle en `docs/solicitudes.md`).

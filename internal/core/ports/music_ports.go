@@ -35,6 +35,8 @@ type CatalogStore interface {
 	GetSongRatingDistribution(ctx context.Context, songID sql.NullInt32) ([]sqlc.GetSongRatingDistributionRow, error)
 	GetAlbumRatingDistribution(ctx context.Context, albumID *uuid.UUID) ([]sqlc.GetAlbumRatingDistributionRow, error)
 	GetArtistRatingDistribution(ctx context.Context, artistID *uuid.UUID) ([]sqlc.GetArtistRatingDistributionRow, error)
+	// Lanzamientos y canciones del artista en el catálogo (ART-01).
+	GetArtistCatalogCounts(ctx context.Context, artistID uuid.UUID) (sqlc.GetArtistCatalogCountsRow, error)
 }
 
 // ArtistResolveStore son las queries para resolver el spotify_id de un

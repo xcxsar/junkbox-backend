@@ -89,6 +89,12 @@ type Querier interface {
 	GetAlbum(ctx context.Context, arg GetAlbumParams) (GetAlbumRow, error)
 	GetAlbumRatingDistribution(ctx context.Context, albumID *uuid.UUID) ([]GetAlbumRatingDistributionRow, error)
 	GetArtist(ctx context.Context, arg GetArtistParams) (GetArtistRow, error)
+	// GetArtistCatalogCounts cuenta los lanzamientos (álbumes y sencillos) y
+	// las canciones del artista en el catálogo de Junkbox, para el detalle
+	// (ART-01). Son los mismos conjuntos que listan /artists/{id}/albums y
+	// /tracks, sin su tope de 50. Usan idx_albums_artist_id e
+	// idx_song_metadata_artist_id.
+	GetArtistCatalogCounts(ctx context.Context, artistID uuid.UUID) (GetArtistCatalogCountsRow, error)
 	// --- Importación desde Spotify (CatalogImporter, dentro de una transacción) ---
 	GetArtistIDBySpotifyID(ctx context.Context, spotifyID sql.NullString) (uuid.UUID, error)
 	GetArtistRatingDistribution(ctx context.Context, artistID *uuid.UUID) ([]GetArtistRatingDistributionRow, error)

@@ -1541,3 +1541,58 @@ Formato completo en el README (endpoints 18 y 20.1).
   - publicar otra vez → `409` con el `review_id` correcto;
   - objetivo inexistente → `404 "no encontrado"`; tipo inválido o sin `target_id` → `400`;
   - `GET /reviews/{id}` sigue igual.
+
+---
+
+### ART-01 · Ubicación y oyentes del artista
+
+- **Estado:** Resuelta (sin ubicación ni oyentes; con contadores del catálogo) · **Fecha:** 2026-12-10
+- **Responsable:** Backend y Producto
+
+#### Qué se pidió
+
+La ficha de artista (Figma) muestra "Rap español · Valencia" y "Artista en Spotify · 428 mil oyentes al mes", pero el artista solo traía `genres` y `popularity` (`null` en los del CSV). Se pidió decidir si se muestran y, si se quería la ubicación, añadir `location: string | null`. Mientras tanto, el frontend mostraba los géneros, "Artista en Spotify" y el número de lanzamientos y canciones en Junkbox.
+
+#### Decisión
+
+Decisiones tomadas el 2026-12-10:
+
+| Tema | Decisión |
+| --- | --- |
+| Oyentes mensuales | **No se muestran.** La API de Spotify no los da (ni en Development Mode ni con la cuota ampliada). Sacarlos de la web de Spotify iría contra sus términos |
+| Ubicación | **No se muestra.** Spotify no la da. Se valoraron MusicBrainz (por el enlace de Spotify del artista) y Wikidata, pero se descartaron por ahora: dependencia externa, nombres en inglés o en el idioma local y cobertura desconocida en artistas pequeños |
+| Lo que se muestra | Lo que el frontend ya mostraba: géneros, "Artista en Spotify" y los contadores de Junkbox |
+| Contadores | **Nuevos en la API:** `releases_count` y `tracks_count` en el detalle del artista, contados en la base. Antes el frontend los contaba con listados de tope 50 y salían mal en artistas grandes: tras CAT-01, The Weeknd tiene 61 lanzamientos y 400 canciones |
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 13). `GET /api/v1/music/artists/{id}` añade:
+
+```json
+"releases_count": 61,
+"tracks_count": 400
+```
+
+- Son los lanzamientos (álbumes y sencillos) y las canciones del artista **en el catálogo de Junkbox**: los mismos conjuntos que `/artists/{id}/albums` y `/tracks`, sin el tope de 50.
+- Crecen al sincronizar la discografía (CAT-01). Con `discography.status: "syncing"`, conviene volver a pedir el detalle cuando pase a `done`.
+- Solo van en el detalle: la búsqueda y `target.summary` no los traen.
+
+#### Qué tiene que hacer el frontend
+
+1. Mantener la ficha sin ubicación ni oyentes (eliminar "· Valencia" y "428 mil oyentes al mes" del diseño, o dejarlos ocultos).
+2. Leer el número de lanzamientos y de canciones de `releases_count` y `tracks_count` del detalle, en lugar de contarlos con los listados.
+
+#### Pendiente / fuera de alcance
+
+- Si Producto quiere la ubicación más adelante: MusicBrainz por el enlace de Spotify, en segundo plano dentro de la sincronización de la discografía (su límite es de 1 petición por segundo) y con un User-Agent con contacto del proyecto. Conviene medir antes su cobertura con una muestra del catálogo.
+
+#### Verificación
+
+- `go test -race ./...`: `TestGetArtistTraeContadoresDelCatalogo`: los contadores en el detalle y en el JSON; sin consulta ni campos en la búsqueda y en el resumen de reseñas; error propagado.
+- `make test-db`: `TestContadoresDelArtistaContraPostgres`: 55 lanzamientos y 55 canciones (más que el tope de 50 del listado), sin contar la canción de un artista invitado en un lanzamiento suyo.
+- `EXPLAIN ANALYZE` con The Weeknd: usa `idx_albums_artist_id` e `idx_song_metadata_artist_id` y tarda unos 1,7 ms.
+- Prueba manual por la API (usuario temporal borrado al terminar):
+  - The Weeknd: 61 lanzamientos y 400 canciones (≈ 32 ms);
+  - Muse: 57 y 352;
+  - Hoke: 15 y 21;
+  - la búsqueda no trae los contadores.

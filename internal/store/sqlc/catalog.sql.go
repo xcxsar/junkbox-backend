@@ -252,6 +252,29 @@ func (q *Queries) GetArtist(ctx context.Context, arg GetArtistParams) (GetArtist
 	return i, err
 }
 
+const getArtistCatalogCounts = `-- name: GetArtistCatalogCounts :one
+SELECT
+    (SELECT count(*) FROM albums al WHERE al.artist_id = $1::uuid) AS releases_count,
+    (SELECT count(*) FROM song_metadata s WHERE s.artist_id = $1::uuid) AS tracks_count
+`
+
+type GetArtistCatalogCountsRow struct {
+	ReleasesCount int64 `json:"releases_count"`
+	TracksCount   int64 `json:"tracks_count"`
+}
+
+// GetArtistCatalogCounts cuenta los lanzamientos (álbumes y sencillos) y
+// las canciones del artista en el catálogo de Junkbox, para el detalle
+// (ART-01). Son los mismos conjuntos que listan /artists/{id}/albums y
+// /tracks, sin su tope de 50. Usan idx_albums_artist_id e
+// idx_song_metadata_artist_id.
+func (q *Queries) GetArtistCatalogCounts(ctx context.Context, artistID uuid.UUID) (GetArtistCatalogCountsRow, error) {
+	row := q.db.QueryRowContext(ctx, getArtistCatalogCounts, artistID)
+	var i GetArtistCatalogCountsRow
+	err := row.Scan(&i.ReleasesCount, &i.TracksCount)
+	return i, err
+}
+
 const getArtistIDBySpotifyID = `-- name: GetArtistIDBySpotifyID :one
 
 SELECT id FROM artists WHERE spotify_id = $1

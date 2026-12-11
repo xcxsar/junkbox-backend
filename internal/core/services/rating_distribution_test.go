@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -182,5 +183,51 @@ func TestDetalleErrorDelRepartoSePropaga(t *testing.T) {
 	f.catalog.track = nil
 	if _, err := f.svc.GetTrack(context.Background(), "7"); !errors.Is(err, domain.ErrNotFound) || f.catalog.distributions != 1 {
 		t.Errorf("canción inexistente: 404 sin consultar el reparto: %v (%d)", err, f.catalog.distributions)
+	}
+}
+
+// --- ART-01: contadores del catálogo en el detalle del artista ---
+
+func TestGetArtistTraeContadoresDelCatalogo(t *testing.T) {
+	ctx := context.Background()
+	f := newMusicFixture(false)
+	f.catalog.artist = &sqlc.GetArtistRow{ID: uuid.New(), Name: "The Weeknd"}
+	f.catalog.catalogCounts = sqlc.GetArtistCatalogCountsRow{ReleasesCount: 61, TracksCount: 400}
+
+	artist, err := f.svc.GetArtist(ctx, f.catalog.artist.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artist.ReleasesCount == nil || *artist.ReleasesCount != 61 || artist.TracksCount == nil || *artist.TracksCount != 400 {
+		t.Fatalf("contadores: %v %v", artist.ReleasesCount, artist.TracksCount)
+	}
+	b, _ := json.Marshal(artist)
+	if !strings.Contains(string(b), `"releases_count":61,"tracks_count":400`) {
+		t.Errorf("JSON: %s", b)
+	}
+
+	// Fuera del detalle (búsqueda, resumen de reseñas) no se cuentan ni salen.
+	f.catalog.catalogCountsN = 0
+	f.catalog.artists = []sqlc.SearchArtistsTrigramRow{{ID: f.catalog.artist.ID, Name: "The Weeknd", Score: 1}}
+	res, err := f.svc.Search(ctx, "The Weeknd", "artist", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.Results.([]domain.Artist)[0]
+	summary, err := f.svc.SummarizeTarget(ctx, domain.Target{Type: domain.TargetArtist, ArtistID: f.catalog.artist.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReleasesCount != nil || summary.(*domain.Artist).ReleasesCount != nil || f.catalog.catalogCountsN != 0 {
+		t.Errorf("fuera del detalle: búsqueda %v, resumen %v, consultas %d", got.ReleasesCount, summary.(*domain.Artist).ReleasesCount, f.catalog.catalogCountsN)
+	}
+	if b, _ := json.Marshal(got); strings.Contains(string(b), "releases_count") {
+		t.Errorf("la búsqueda no debe traer contadores: %s", b)
+	}
+
+	// Un error al contar se propaga.
+	f.catalog.catalogCountsErr = errors.New("db caída")
+	if _, err := f.svc.GetArtist(ctx, f.catalog.artist.ID.String()); err == nil {
+		t.Error("el error de la consulta debe propagarse")
 	}
 }
