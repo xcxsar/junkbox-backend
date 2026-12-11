@@ -77,6 +77,21 @@ type LikeResult struct {
 	LikesCount int32     `json:"likes_count"`
 }
 
+// SaveResult es la respuesta de POST/DELETE /reviews/{id}/save (REV-01). No
+// lleva contador: guardar es privado.
+type SaveResult struct {
+	ReviewID uuid.UUID `json:"review_id"`
+	Saved    bool      `json:"saved"`
+}
+
+// SavedReviewsPage es una página de GET /users/me/saved-reviews, del
+// guardado más reciente al más antiguo. NextCursor es nil en la última.
+type SavedReviewsPage struct {
+	Limit      int      `json:"limit"`
+	NextCursor *string  `json:"next_cursor"`
+	Reviews    []Review `json:"reviews"`
+}
+
 // Comment es un comentario de una reseña. ParentID es nil en un raíz. Un
 // raíz borrado que aún tiene respuestas sale con Deleted y Content nil.
 // RepliesCount solo aplica a los raíces.

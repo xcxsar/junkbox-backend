@@ -5,7 +5,8 @@
 -- llega con valor; las comparaciones con NULL se descartan.
 -- Las consultas que devuelven reseñas (aquí y en feed.sql) tienen las mismas
 -- columnas: el servicio convierte todas las filas a ListReviewsByTargetRow.
--- liked_by_me y following_author son del usuario que pide (viewer_id).
+-- liked_by_me, saved_by_me y following_author son del usuario que pide
+-- (viewer_id).
 
 -- name: CreateReview :one
 INSERT INTO reviews (user_id, song_id, album_id, artist_id, title, content)
@@ -25,6 +26,7 @@ SELECT
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author
 FROM reviews r
 JOIN users u ON u.id = r.user_id
@@ -42,6 +44,7 @@ SELECT
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author
 FROM reviews r
 JOIN users u ON u.id = r.user_id

@@ -19,6 +19,13 @@ type fakeFeed struct {
 	following     []sqlc.ListFollowingFeedRow
 	lastPopular   sqlc.ListPopularFeedParams
 	lastFollowing sqlc.ListFollowingFeedParams
+	saved         []sqlc.ListSavedReviewsRow
+	lastSaved     sqlc.ListSavedReviewsParams
+}
+
+func (f *fakeFeed) ListSavedReviews(_ context.Context, arg sqlc.ListSavedReviewsParams) ([]sqlc.ListSavedReviewsRow, error) {
+	f.lastSaved = arg
+	return f.saved, nil
 }
 
 func (f *fakeFeed) ListPopularFeed(_ context.Context, arg sqlc.ListPopularFeedParams) ([]sqlc.ListPopularFeedRow, error) {
@@ -148,5 +155,70 @@ func TestFeedValidaciones(t *testing.T) {
 		if !errors.As(err, &v) {
 			t.Errorf("limit %d: esperaba ValidationError, obtuve %v", limit, err)
 		}
+	}
+}
+
+// --- guardados (REV-01) ---
+
+func savedRow(savedAt time.Time, songID int32) sqlc.ListSavedReviewsRow {
+	r := sqlc.ListSavedReviewsRow{ID: uuid.New(), UserID: uuid.New(), Content: "Muy buena.", CreatedAt: savedAt.Add(-48 * time.Hour), AuthorUsername: "autor", SavedByMe: true, LikedByMe: true, SavedAt: savedAt}
+	r.SongID.Int32, r.SongID.Valid = songID, true
+	return r
+}
+
+func TestSavedPaginaPorFechaDeGuardado(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rows := []sqlc.ListSavedReviewsRow{savedRow(now, 1), savedRow(now.Add(-time.Hour), 2), savedRow(now.Add(-2*time.Hour), 3)}
+	store := &fakeFeed{saved: rows}
+	summaries := &fakeSummarizer{}
+	svc := NewFeedService(store, summaries, "")
+	viewer := uuid.New()
+
+	page, err := svc.Saved(context.Background(), viewer, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.lastSaved.ViewerID != viewer || store.lastSaved.MaxResults != 3 || store.lastSaved.CursorID != nil {
+		t.Fatalf("parámetros: %+v", store.lastSaved)
+	}
+	if len(page.Reviews) != 2 || page.NextCursor == nil || page.Limit != 2 {
+		t.Fatalf("página: %+v", page)
+	}
+	r := page.Reviews[0]
+	if !r.SavedByMe || !r.LikedByMe || r.SavedAt == nil || !r.SavedAt.Equal(now) || r.Target.Summary == nil {
+		t.Errorf("reseña guardada: %+v", r)
+	}
+
+	// La segunda página parte del saved_at de la última entregada (no de la
+	// fecha de la reseña).
+	store.saved = rows[2:]
+	page, err = svc.Saved(context.Background(), viewer, *page.NextCursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *store.lastSaved.CursorID != rows[1].ID || !store.lastSaved.CursorCreatedAt.Time.Equal(rows[1].SavedAt) {
+		t.Errorf("cursor: %+v", store.lastSaved)
+	}
+	if len(page.Reviews) != 1 || page.NextCursor != nil {
+		t.Errorf("última página: %+v", page)
+	}
+}
+
+func TestSavedValidaCursorYLimit(t *testing.T) {
+	svc := NewFeedService(&fakeFeed{}, nil, "")
+	ctx := context.Background()
+	if _, err := svc.Saved(ctx, uuid.New(), "basura", 0); err == nil {
+		t.Error("cursor mal formado")
+	}
+	feedCursor := keysetCursor{Scope: "feed:following", CreatedAt: time.Now(), ID: uuid.New()}.encode()
+	if _, err := svc.Saved(ctx, uuid.New(), *feedCursor, 0); err == nil {
+		t.Error("un cursor de otro listado debe rechazarse")
+	}
+	if _, err := svc.Saved(ctx, uuid.New(), "", MaxPageLimit+1); err == nil {
+		t.Error("limit fuera de rango")
+	}
+	page, err := svc.Saved(ctx, uuid.New(), "", 0)
+	if err != nil || page.Limit != DefaultPageLimit || page.Reviews == nil || len(page.Reviews) != 0 {
+		t.Errorf("sin guardados: %+v %v", page, err)
 	}
 }

@@ -12,6 +12,8 @@ import (
 type FeedStore interface {
 	ListPopularFeed(ctx context.Context, arg sqlc.ListPopularFeedParams) ([]sqlc.ListPopularFeedRow, error)
 	ListFollowingFeed(ctx context.Context, arg sqlc.ListFollowingFeedParams) ([]sqlc.ListFollowingFeedRow, error)
+	// ListSavedReviews es el listado de guardados del usuario (REV-01).
+	ListSavedReviews(ctx context.Context, arg sqlc.ListSavedReviewsParams) ([]sqlc.ListSavedReviewsRow, error)
 }
 
 // SocialStore son las queries de seguidores y Me gusta.
@@ -23,6 +25,8 @@ type SocialStore interface {
 	ListFollowing(ctx context.Context, arg sqlc.ListFollowingParams) ([]sqlc.ListFollowingRow, error)
 	SearchUsers(ctx context.Context, arg sqlc.SearchUsersParams) ([]sqlc.SearchUsersRow, error)
 	LikeReview(ctx context.Context, arg sqlc.LikeReviewParams) error
+	SaveReview(ctx context.Context, arg sqlc.SaveReviewParams) error
+	UnsaveReview(ctx context.Context, arg sqlc.UnsaveReviewParams) error
 	UnlikeReview(ctx context.Context, arg sqlc.UnlikeReviewParams) error
 	GetReviewLikesCount(ctx context.Context, id uuid.UUID) (int32, error)
 }

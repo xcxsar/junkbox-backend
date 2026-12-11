@@ -91,9 +91,9 @@ type ReviewAuthor struct {
 
 // Review es una reseña. RatingScore es el voto actual del autor sobre el
 // mismo objetivo (nil si no calificó). CommentsCount cuenta los comentarios
-// visibles (raíces y respuestas). LikedByMe y FollowingAuthor son del
-// usuario que pide. SavedByMe se reserva para los guardados (por ahora
-// siempre false).
+// visibles (raíces y respuestas). LikedByMe, SavedByMe y FollowingAuthor
+// son del usuario que pide. Cuántas veces se guardó no se expone: guardar es
+// privado (REV-01).
 type Review struct {
 	ID              uuid.UUID    `json:"id"`
 	Target          TargetRef    `json:"target"`
@@ -108,6 +108,9 @@ type Review struct {
 	Author          ReviewAuthor `json:"author"`
 	CreatedAt       time.Time    `json:"created_at"`
 	UpdatedAt       time.Time    `json:"updated_at"`
+	// SavedAt es cuándo la guardó el usuario; solo en el listado de
+	// guardados (REV-01).
+	SavedAt *time.Time `json:"saved_at,omitempty"`
 }
 
 // ReviewPage es la respuesta de GET /reviews. Count es el número de reseñas

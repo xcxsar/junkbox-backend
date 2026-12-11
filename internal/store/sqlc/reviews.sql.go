@@ -60,7 +60,8 @@ type CreateReviewParams struct {
 // llega con valor; las comparaciones con NULL se descartan.
 // Las consultas que devuelven reseñas (aquí y en feed.sql) tienen las mismas
 // columnas: el servicio convierte todas las filas a ListReviewsByTargetRow.
-// liked_by_me y following_author son del usuario que pide (viewer_id).
+// liked_by_me, saved_by_me y following_author son del usuario que pide
+// (viewer_id).
 func (q *Queries) CreateReview(ctx context.Context, arg CreateReviewParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, createReview,
 		arg.UserID,
@@ -97,6 +98,7 @@ SELECT
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
 FROM reviews r
 JOIN users u ON u.id = r.user_id
@@ -128,6 +130,7 @@ type GetReviewByIDRow struct {
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
 	LikedByMe         bool           `json:"liked_by_me"`
+	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
 }
 
@@ -152,6 +155,7 @@ func (q *Queries) GetReviewByID(ctx context.Context, arg GetReviewByIDParams) (G
 		&i.CommentsCount,
 		&i.PopularityScore,
 		&i.LikedByMe,
+		&i.SavedByMe,
 		&i.FollowingAuthor,
 	)
 	return i, err
@@ -178,6 +182,7 @@ SELECT
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
 FROM reviews r
 JOIN users u ON u.id = r.user_id
@@ -217,6 +222,7 @@ type ListReviewsByTargetRow struct {
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
 	LikedByMe         bool           `json:"liked_by_me"`
+	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
 }
 
@@ -254,6 +260,7 @@ func (q *Queries) ListReviewsByTarget(ctx context.Context, arg ListReviewsByTarg
 			&i.CommentsCount,
 			&i.PopularityScore,
 			&i.LikedByMe,
+			&i.SavedByMe,
 			&i.FollowingAuthor,
 		); err != nil {
 			return nil, err

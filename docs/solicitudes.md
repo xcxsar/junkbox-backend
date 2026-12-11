@@ -1400,3 +1400,91 @@ Es aditivo: `count` y `average` no cambian de forma. Los listados siguen con `{ 
   - cambiar el 0.5 por un 4 → `average: 4.5`;
   - la búsqueda sigue con `{ count, average }`;
   - al borrar los usuarios, la canción volvió a `count: 0`.
+
+---
+
+### REV-01 · Me gusta, comentarios, guardar y seguir en las reseñas
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-10
+- **Responsable:** Backend y Producto
+
+#### Qué se pidió
+
+`ReviewCard` (Figma) tiene "128 Me gusta", "24 comentarios", guardar y "Seguir / Siguiendo", pero `likes_count` estaba reservado (siempre 0) y no había comentarios, guardados ni seguidores. Se pidió, como mínimo, `POST/DELETE /reviews/{id}/like` y `liked_by_me`. Mientras tanto, el frontend mostraba los contadores y botones deshabilitados.
+
+#### Decisión
+
+La solicitud es anterior al módulo social (HOME-04, 2026-11-16), que ya resolvió casi todo:
+
+| Lo pedido | Dónde quedó |
+| --- | --- |
+| Me gusta (`POST/DELETE /reviews/{id}/like`), `likes_count`, `liked_by_me` | HOME-04, endpoint 26 |
+| Comentarios y `comments_count` | HOME-04, endpoint 27 |
+| Seguir / Siguiendo (`POST/DELETE /users/{id}/follow`) y `following_author` | HOME-04, endpoint 25 |
+| **Guardar** | **Nuevo en REV-01** (antes `saved_by_me` siempre valía `false`) |
+
+Decisiones sobre los guardados, tomadas el 2026-12-10:
+
+| Tema | Decisión |
+| --- | --- |
+| Alcance | Marcar y quitar, y un listado de guardados |
+| Esquema | Tabla `review_saves (review_id, user_id, created_at)`, en cascada con la reseña y con el usuario |
+| Privacidad | El autor no se entera, nadie ve los guardados de otro y **no hay contador público** |
+| Popularidad | Los guardados **sí** cuentan en "Para ti", con peso **1,5** (más que un Me gusta, menos que un comentario). Para eso hay un contador interno `saves_count` que no sale en la API |
+| Endpoints | `POST/DELETE /reviews/{id}/save`, como el Me gusta |
+| Propias | Se pueden guardar las reseñas propias |
+| Listado | `GET /users/me/saved-reviews`, del guardado más reciente al más antiguo, con cursor; cada reseña con `saved_at`. Sin tope de guardados |
+| `saved_by_me` | Real en todos los endpoints que devuelven reseñas |
+
+Al implementarlo apareció un error que ya existía: el trigger de `reviews` cambiaba `updated_at` con **cualquier** `UPDATE`, así que cada Me gusta o comentario cambiaba la fecha de edición de la reseña, y un guardado habría delatado al que guarda. Ahora `updated_at` solo cambia al editar la reseña.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 18, 24, 26.1 y 26.2).
+
+| Endpoint | Respuesta |
+| --- | --- |
+| `POST /api/v1/reviews/{id}/save` | `200 { "review_id": "…", "saved": true }` (idempotente) |
+| `DELETE /api/v1/reviews/{id}/save` | `200 { "review_id": "…", "saved": false }` (idempotente) |
+| Reseña inexistente | `404` |
+| `GET /api/v1/users/me/saved-reviews?limit=&cursor=` | `200 { "limit", "next_cursor", "reviews": [Review + "saved_at"] }` |
+
+En toda reseña (18–21, 24 y el listado), `saved_by_me` es ahora real.
+
+#### Qué tiene que hacer el frontend
+
+1. **Habilitar los botones de `ReviewCard`:**
+   - Me gusta con `liked_by_me` y `likes_count` (endpoint 26; la respuesta trae el contador actualizado).
+   - Comentarios con `comments_count` y el endpoint 27.
+   - "Seguir / Siguiendo" con `following_author` y `POST/DELETE /users/{id}/follow`. En las reseñas propias (`author.id` = el usuario) conviene ocultarlo, porque seguirse a uno mismo es `400`.
+   - Guardar con `saved_by_me` y `POST/DELETE /reviews/{id}/save`.
+2. **No mostrar contador de guardados:** no existe.
+3. **Pantalla de guardados**, si el diseño la tiene: `GET /users/me/saved-reviews`, paginando con `next_cursor`.
+4. `updated_at` ya no cambia con Me gusta ni comentarios. Si se usaba para "editada", ahora es fiable.
+
+#### Pendiente / fuera de alcance
+
+- Notificaciones (al autor por Me gusta o comentarios): no hay sistema de notificaciones.
+- El cambio de peso en la popularidad no se aplica a los cursores de "Para ti" abiertos durante el despliegue: su página siguiente puede repetir o saltarse alguna reseña. Se arregla al recargar.
+
+#### Verificación
+
+- `go test -race ./...`:
+  - `social_service_test.go`: guardar idempotente, sin contador en la respuesta, 404 y la carrera con el borrado.
+  - `feed_service_test.go`: listado por fecha de guardado, cursor, `saved_at` y `saved_by_me`, validación de cursor y `limit`.
+  - `router_test.go`: las tres rutas exigen Bearer.
+- `make test-db`: `TestGuardadosContraPostgres`:
+  - idempotencia y `saves_count`;
+  - pesos 2/3/4 en `popularity_score`;
+  - Me gusta, guardado y comentario no cambian `updated_at`; editar sí;
+  - `saved_by_me` por usuario;
+  - orden de "Para ti" (comentario > guardado > Me gusta);
+  - listado con cursor y por usuario;
+  - quitar, y cascada al borrar la reseña o el usuario.
+- Migración `20261210000022_review_saves.sql` probada en ambos sentidos.
+- Prueba manual por la API con dos usuarios temporales (borrados al terminar):
+  - el lector dio Me gusta, comentó, siguió al autor y guardó (dos veces) su reseña;
+  - la tarjeta del lector quedó con los cuatro estados en `true` y los contadores en 1; la del autor, con todo en `false` y sin contador de guardados;
+  - `updated_at` no cambió;
+  - el lector tiene 1 guardado (con `saved_at` y `target.summary`) y el autor 0; "Siguiendo" refleja `saved_by_me`;
+  - quitar (dos veces) → `200`; guardar una reseña inexistente → `404`.

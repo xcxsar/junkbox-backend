@@ -139,6 +139,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 				// los usernames "suggestions" y "search" están reservados
 				// (reservedUsernames en services).
 				r.Get("/users/suggestions", opts.Social.Suggestions)
+				r.Get("/users/me/saved-reviews", opts.Social.SavedReviews)
 				r.Get("/users/search", opts.Social.SearchUsers)
 				r.Get("/users/{id}", opts.Social.Profile)
 				r.Post("/users/{id}/follow", opts.Social.Follow)
@@ -147,6 +148,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 				r.Get("/users/{id}/following", opts.Social.Following)
 				r.Post("/reviews/{id}/like", opts.Social.Like)
 				r.Delete("/reviews/{id}/like", opts.Social.Unlike)
+				r.Post("/reviews/{id}/save", opts.Social.Save)
+				r.Delete("/reviews/{id}/save", opts.Social.Unsave)
 				r.Get("/reviews/{id}/comments", opts.Social.ListComments)
 				r.Post("/reviews/{id}/comments", opts.Social.CreateComment)
 				r.Get("/comments/{id}/replies", opts.Social.ListReplies)

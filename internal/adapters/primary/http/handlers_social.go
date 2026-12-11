@@ -154,6 +154,58 @@ func (h *SocialHandler) followList(w http.ResponseWriter, r *http.Request, list 
 	writeJSON(w, http.StatusOK, page)
 }
 
+// Save: POST /api/v1/reviews/{id}/save (REV-01)
+func (h *SocialHandler) Save(w http.ResponseWriter, r *http.Request) {
+	h.saveAction(w, r, true)
+}
+
+// Unsave: DELETE /api/v1/reviews/{id}/save
+func (h *SocialHandler) Unsave(w http.ResponseWriter, r *http.Request) {
+	h.saveAction(w, r, false)
+}
+
+func (h *SocialHandler) saveAction(w http.ResponseWriter, r *http.Request, save bool) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	id, ok := uuidParam(w, r)
+	if !ok {
+		return
+	}
+	action := h.social.Unsave
+	if save {
+		action = h.social.Save
+	}
+	result, err := action(r.Context(), claims.UserID, id)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// SavedReviews: GET /api/v1/users/me/saved-reviews?limit=&cursor= (REV-01)
+func (h *SocialHandler) SavedReviews(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := parseLimit(w, q.Get("limit"), services.MaxPageLimit)
+	if !ok {
+		return
+	}
+	page, err := h.feed.Saved(r.Context(), claims.UserID, q.Get("cursor"), limit)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 func (h *SocialHandler) likeAction(w http.ResponseWriter, r *http.Request, like bool) {
 	claims, ok := middleware.ClaimsFromContext(r.Context())
 	if !ok {

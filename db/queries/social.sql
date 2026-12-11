@@ -96,3 +96,13 @@ WHERE review_id = sqlc.arg(review_id) AND user_id = sqlc.arg(user_id);
 
 -- name: GetReviewLikesCount :one
 SELECT likes_count FROM reviews WHERE id = $1;
+
+-- REV-01: guardar una reseña (privado). Idempotentes, como los Me gusta.
+-- name: SaveReview :exec
+INSERT INTO review_saves (review_id, user_id)
+VALUES (sqlc.arg(review_id), sqlc.arg(user_id))
+ON CONFLICT DO NOTHING;
+
+-- name: UnsaveReview :exec
+DELETE FROM review_saves
+WHERE review_id = sqlc.arg(review_id) AND user_id = sqlc.arg(user_id);

@@ -231,6 +231,38 @@ func (s *SocialService) setLike(ctx context.Context, viewerID, reviewID uuid.UUI
 	return &domain.LikeResult{ReviewID: reviewID, Liked: like, LikesCount: count}, nil
 }
 
+// Save guarda una reseña para el usuario (REV-01). Es idempotente y
+// privado: el autor no se entera y no hay contador público. ErrNotFound si
+// la reseña no existe.
+func (s *SocialService) Save(ctx context.Context, viewerID, reviewID uuid.UUID) (*domain.SaveResult, error) {
+	return s.setSave(ctx, viewerID, reviewID, true)
+}
+
+// Unsave quita la reseña de los guardados. Es idempotente.
+func (s *SocialService) Unsave(ctx context.Context, viewerID, reviewID uuid.UUID) (*domain.SaveResult, error) {
+	return s.setSave(ctx, viewerID, reviewID, false)
+}
+
+func (s *SocialService) setSave(ctx context.Context, viewerID, reviewID uuid.UUID, save bool) (*domain.SaveResult, error) {
+	if _, err := s.store.GetReviewLikesCount(ctx, reviewID); err != nil {
+		return nil, notFoundOr(err, "social: obtener reseña")
+	}
+	var err error
+	if save {
+		err = s.store.SaveReview(ctx, sqlc.SaveReviewParams{ReviewID: reviewID, UserID: viewerID})
+	} else {
+		err = s.store.UnsaveReview(ctx, sqlc.UnsaveReviewParams{ReviewID: reviewID, UserID: viewerID})
+	}
+	switch {
+	case isForeignKeyViolation(err):
+		// La reseña se borró entre la comprobación y el INSERT.
+		return nil, domain.ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("social: guardar: %w", err)
+	}
+	return &domain.SaveResult{ReviewID: reviewID, Saved: save}, nil
+}
+
 // isForeignKeyViolation detecta el SQLSTATE 23503 (foreign_key_violation),
 // como isUniqueViolation.
 func isForeignKeyViolation(err error) bool {

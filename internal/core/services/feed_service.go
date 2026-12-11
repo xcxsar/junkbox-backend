@@ -140,6 +140,53 @@ func (s *FeedService) following(ctx context.Context, viewerID uuid.UUID, rawCurs
 	return out, nil
 }
 
+// Saved devuelve una página de las reseñas guardadas por viewerID (REV-01),
+// del guardado más reciente al más antiguo, con cursor keyset (se pueden
+// añadir y quitar guardados mientras se recorre). Cada reseña lleva
+// saved_at y saved_by_me = true. limit = 0 usa DefaultPageLimit.
+func (s *FeedService) Saved(ctx context.Context, viewerID uuid.UUID, rawCursor string, limit int) (*domain.SavedReviewsPage, error) {
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
+	const scope = "saved-reviews"
+	cur, err := decodeCursor(rawCursor, scope)
+	if err != nil {
+		return nil, err
+	}
+	arg := sqlc.ListSavedReviewsParams{ViewerID: viewerID, MaxResults: int32(limit + 1)}
+	arg.CursorID, arg.CursorCreatedAt = cur.args()
+	rows, err := s.store.ListSavedReviews(ctx, arg)
+	if err != nil {
+		return nil, fmt.Errorf("feed: listar guardados: %w", err)
+	}
+
+	out := &domain.SavedReviewsPage{Limit: limit}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		out.NextCursor = keysetCursor{Scope: scope, CreatedAt: last.SavedAt, ID: last.ID}.encode()
+	}
+	page := make([]sqlc.ListReviewsByTargetRow, len(rows))
+	for i, r := range rows {
+		page[i] = sqlc.ListReviewsByTargetRow{
+			ID: r.ID, UserID: r.UserID, SongID: r.SongID, AlbumID: r.AlbumID, ArtistID: r.ArtistID,
+			Title: r.Title, Content: r.Content, LikesCount: r.LikesCount, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+			AuthorUsername: r.AuthorUsername, AuthorDisplayName: r.AuthorDisplayName, AuthorAvatarUrl: r.AuthorAvatarUrl,
+			RatingScore: r.RatingScore, CommentsCount: r.CommentsCount, PopularityScore: r.PopularityScore,
+			LikedByMe: r.LikedByMe, SavedByMe: r.SavedByMe, FollowingAuthor: r.FollowingAuthor,
+		}
+	}
+	if out.Reviews, err = s.reviews(ctx, page); err != nil {
+		return nil, err
+	}
+	for i := range out.Reviews {
+		savedAt := rows[i].SavedAt
+		out.Reviews[i].SavedAt = &savedAt
+	}
+	return out, nil
+}
+
 // trimPage recorta la fila de más que se pidió para saber si hay otra
 // página. last es la última fila entregada si la hay (nil: no hay más).
 func trimPage(rows []sqlc.ListReviewsByTargetRow, limit int) ([]sqlc.ListReviewsByTargetRow, *sqlc.ListReviewsByTargetRow) {

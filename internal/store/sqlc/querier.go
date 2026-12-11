@@ -56,7 +56,8 @@ type Querier interface {
 	// llega con valor; las comparaciones con NULL se descartan.
 	// Las consultas que devuelven reseñas (aquí y en feed.sql) tienen las mismas
 	// columnas: el servicio convierte todas las filas a ListReviewsByTargetRow.
-	// liked_by_me y following_author son del usuario que pide (viewer_id).
+	// liked_by_me, saved_by_me y following_author son del usuario que pide
+	// (viewer_id).
 	CreateReview(ctx context.Context, arg CreateReviewParams) (uuid.UUID, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	DeleteComment(ctx context.Context, id uuid.UUID) (int64, error)
@@ -199,7 +200,7 @@ type Querier interface {
 	// NULL se devuelve la primera página.
 	// ListPopularFeed ("Para ti"): reseñas de otros usuarios agrupadas por el día
 	// local de la zona tz (del más reciente al más antiguo) y, dentro de cada
-	// día, por popularity_score (Me gusta + 2·comentarios). El orden es
+	// día, por popularity_score (2·Me gusta + 3·guardados + 4·comentarios). El orden es
 	// (día, puntaje, fecha, id) descendente en todas las columnas, así que la
 	// comparación de filas con el cursor es un solo "<". cursor_day viaja como
 	// texto (AAAA-MM-DD) para que el driver no lo convierta de zona.
@@ -217,6 +218,10 @@ type Querier interface {
 	ListReplies(ctx context.Context, arg ListRepliesParams) ([]ListRepliesRow, error)
 	ListReviewsByTarget(ctx context.Context, arg ListReviewsByTargetParams) ([]ListReviewsByTargetRow, error)
 	ListRootComments(ctx context.Context, arg ListRootCommentsParams) ([]ListRootCommentsRow, error)
+	// ListSavedReviews: reseñas guardadas por viewer_id (REV-01), del guardado
+	// más reciente al más antiguo. Mismas columnas que ListReviewsByTarget más
+	// saved_at (al final); el cursor es (saved_at, id de la reseña).
+	ListSavedReviews(ctx context.Context, arg ListSavedReviewsParams) ([]ListSavedReviewsRow, error)
 	// --- Lectura (GET /users/suggestions) ---
 	// ListSuggestionsForUser devuelve las sugerencias precalculadas sin los
 	// usuarios que viewer_id ya sigue (seguir a alguien lo saca al instante).
@@ -279,6 +284,8 @@ type Querier interface {
 	RevokeAllUserAccessTokens(ctx context.Context, userID uuid.UUID) error
 	RevokeRefreshToken(ctx context.Context, tokenHash string) (int64, error)
 	RevokeRefreshTokenFamily(ctx context.Context, familyID uuid.UUID) error
+	// REV-01: guardar una reseña (privado). Idempotentes, como los Me gusta.
+	SaveReview(ctx context.Context, arg SaveReviewParams) error
 	SearchAlbumsTrigram(ctx context.Context, arg SearchAlbumsTrigramParams) ([]SearchAlbumsTrigramRow, error)
 	// Artistas y álbumes también se comparan sin tildes; f_unaccent(name) y
 	// f_unaccent(title || ' ' || artist_name) deben coincidir con los índices
@@ -322,6 +329,7 @@ type Querier interface {
 	UndeferSongEmbedding(ctx context.Context, id int32) (UndeferSongEmbeddingRow, error)
 	UnfollowUser(ctx context.Context, arg UnfollowUserParams) error
 	UnlikeReview(ctx context.Context, arg UnlikeReviewParams) error
+	UnsaveReview(ctx context.Context, arg UnsaveReviewParams) error
 	// --- Enriquecimiento con Spotify (imágenes de artistas y enlace de canciones del CSV) ---
 	// UpdateArtistEnrichment guarda lo que devolvió GET /v1/artists/{id} y marca
 	// al artista como consultado aunque Spotify no tenga imagen.

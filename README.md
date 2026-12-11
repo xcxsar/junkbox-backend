@@ -352,6 +352,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/music/artists/{id}` | Bearer | Detalle de artista |
 | `GET` | `/api/v1/music/artists/{id}/tracks` | Bearer | Canciones del artista, completadas con Spotify si faltan |
 | `GET` | `/api/v1/music/artists/{id}/albums` | Bearer | Álbumes y sencillos del artista |
+| `POST` | `/api/v1/music/artists/{id}/sync` | Bearer | Encola la sincronización completa de la discografía desde Spotify |
 | `GET` | `/api/v1/music/albums/{id}` | Bearer | Detalle de álbum y pistas asociadas |
 | `POST` | `/api/v1/ratings` | Bearer | Asigna o reemplaza el voto del usuario (0.5 a 5.0 en pasos de 0.5) |
 | `GET` | `/api/v1/ratings/my` | Bearer | Voto del usuario autenticado sobre una canción, álbum o artista |
@@ -363,6 +364,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `DELETE` | `/api/v1/reviews/{id}` | Bearer | Elimina una reseña del usuario |
 | `GET` | `/api/v1/home` | Bearer | Feed de Inicio: recomendaciones a partir de la última canción calificada o reseñada |
 | `GET` | `/api/v1/feed` | Bearer | Feed de reseñas "Para ti" (por día y popularidad) o "Siguiendo", con cursor |
+| `GET` | `/api/v1/users/me/saved-reviews` | Bearer | Reseñas guardadas por el usuario, con cursor |
 | `GET` | `/api/v1/users/suggestions` | Bearer | Usuarios sugeridos por gustos parecidos ("Conecta por lo que suena") |
 | `GET` | `/api/v1/users/search` | Bearer | Búsqueda de usuarios por username o nombre visible |
 | `PATCH` | `/api/v1/users/me` | Bearer | Edita el nombre visible, el username o la foto del usuario autenticado |
@@ -377,11 +379,17 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/users/{id}/following` | Bearer | Usuarios que sigue, con cursor |
 | `POST` | `/api/v1/reviews/{id}/like` | Bearer | Dar Me gusta a una reseña |
 | `DELETE` | `/api/v1/reviews/{id}/like` | Bearer | Quitar el Me gusta |
+| `POST` | `/api/v1/reviews/{id}/save` | Bearer | Guardar una reseña (privado) |
+| `DELETE` | `/api/v1/reviews/{id}/save` | Bearer | Quitar una reseña de los guardados |
 | `GET` | `/api/v1/reviews/{id}/comments` | Bearer | Comentarios raíz de una reseña, con cursor |
 | `POST` | `/api/v1/reviews/{id}/comments` | Bearer | Comentar una reseña o responder a un comentario |
 | `GET` | `/api/v1/comments/{id}/replies` | Bearer | Respuestas de un comentario, con cursor |
 | `PUT` | `/api/v1/comments/{id}` | Bearer | Editar un comentario propio |
 | `DELETE` | `/api/v1/comments/{id}` | Bearer | Borrar un comentario propio |
+| `GET` | `/api/v1/spotify/link` | Bearer | URL para vincular la cuenta de Spotify del usuario |
+| `GET` | `/api/v1/spotify/callback` | — | Vuelta de Spotify tras autorizar (la abre el navegador) |
+| `GET` | `/api/v1/spotify/token` | Bearer | Access token del usuario para el Web Playback SDK |
+| `DELETE` | `/api/v1/spotify/link` | Bearer | Desvincular la cuenta de Spotify |
 
 ---
 
@@ -1066,7 +1074,7 @@ curl -i -X POST http://localhost:8080/api/v1/reviews \
 }
 ```
 
-`likes_count` y `comments_count` cuentan los Me gusta y los comentarios visibles (endpoints 26 y 27). `liked_by_me` y `following_author` son del usuario que hace la petición. `saved_by_me` está reservado para los guardados y por ahora siempre vale `false`. Los endpoints 18, 19, 20, 21 y 24 devuelven este mismo objeto.
+`likes_count` y `comments_count` cuentan los Me gusta y los comentarios visibles (endpoints 26 y 27). `liked_by_me`, `saved_by_me` (26.1) y `following_author` son del usuario que hace la petición. Cuántas veces se guardó una reseña no se expone: guardar es privado. `updated_at` solo cambia al editar la reseña, no con Me gusta, comentarios ni guardados. Los endpoints 18, 19, 20, 21 y 24 devuelven este mismo objeto.
 
 ---
 
@@ -1240,7 +1248,7 @@ Cada elemento lleva `type` (por ahora siempre `track`) y los mismos campos que u
 #### 24. Feed de Reseñas (`GET /api/v1/feed`)
 Las pestañas "Para ti" y "Siguiendo" de Inicio. Cada reseña es el mismo objeto del endpoint 18 (con `target.summary`, Me gusta, comentarios y si sigues al autor).
 
-- `tab=popular` ("Para ti"): reseñas de **otros** usuarios, agrupadas por día en la zona `tz`, del día más reciente al más antiguo. Dentro de cada día se ordenan por popularidad: `likes_count + 2 × comments_count` (desempate: la más nueva). Al terminarse las de un día siguen las del anterior.
+- `tab=popular` ("Para ti"): reseñas de **otros** usuarios, agrupadas por día en la zona `tz`, del día más reciente al más antiguo. Dentro de cada día se ordenan por popularidad: `likes_count + 1,5 × guardados + 2 × comments_count` (desempate: la más nueva). Los guardados son privados: cuentan aquí, pero su número no se expone. Al terminarse las de un día siguen las del anterior.
 - `tab=following` ("Siguiendo"): reseñas de los usuarios que sigues, de la más nueva a la más antigua.
 
 **Parámetros (query):**
@@ -1332,6 +1340,42 @@ curl -s -X POST http://localhost:8080/api/v1/reviews/f5000000-0000-0000-0000-000
 ```json
 { "review_id": "f5000000-0000-0000-0000-000000000001", "liked": true, "likes_count": 3 }
 ```
+
+---
+
+#### 26.1. Guardar Reseña (`POST|DELETE /api/v1/reviews/{id}/save`)
+Guarda la reseña para el usuario, o la quita de sus guardados (REV-01). Es idempotente. Es **privado**: el autor no se entera, nadie más ve los guardados de otro y no hay contador público. Los guardados sí suben un poco la reseña en "Para ti" (24). Se pueden guardar las reseñas propias. `404` si la reseña no existe.
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/reviews/f5000000-0000-0000-0000-000000000001/save \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{ "review_id": "f5000000-0000-0000-0000-000000000001", "saved": true }
+```
+
+---
+
+#### 26.2. Reseñas Guardadas (`GET /api/v1/users/me/saved-reviews?limit=&cursor=`)
+Las reseñas que guardó el usuario, de la guardada más recientemente a la más antigua. Cada una es el objeto del endpoint 18 (con `target.summary`, Me gusta, comentarios y `following_author`), con `saved_by_me: true` y además `saved_at`. `limit` va de 1 a 50 (default 20). `cursor` es el `next_cursor` de la página anterior (`null` en la última); se usa cursor y no número de página porque se pueden guardar y quitar reseñas mientras se recorre. Si se borra una reseña, desaparece de los guardados.
+
+```bash
+curl -s "http://localhost:8080/api/v1/users/me/saved-reviews?limit=20" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{
+  "limit": 20,
+  "next_cursor": null,
+  "reviews": [ { "id": "…", "target": { "type": "song", "id": "1", "summary": { "…": "…" } }, "saved_by_me": true, "saved_at": "2026-12-10T19:25:41Z", "…": "…" } ]
+}
+```
+
+Errores `400`: `limit` fuera de rango, cursor mal formado o de otro listado.
 
 ---
 

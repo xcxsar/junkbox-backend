@@ -3517,3 +3517,28 @@ El worker de embeddings relee de la base todas las canciones con `pending_embedd
 | Servicio | `services/rating_distribution.go`; llamadas en `GetTrack`, `GetAlbum` y `GetArtist` (`music_service.go`) |
 
 **Verificación:** `rating_distribution_test.go` (unitarias), `TestRepartoDeVotosContraPostgres` (`make test-db`), `EXPLAIN` de las tres consultas y prueba manual por la API (detalle en `docs/solicitudes.md`).
+
+---
+
+## 21. REV-01: Reseñas Guardadas
+
+Me gusta, comentarios y seguidores ya existían (HOME-04, §17 del módulo social). REV-01 añade los guardados. Decisiones en [`docs/solicitudes.md` (REV-01)](docs/solicitudes.md); contrato en el README (26.1 y 26.2).
+
+- **Esquema (`20261210000022_review_saves.sql`):**
+  - Tabla `review_saves (review_id → reviews ON DELETE CASCADE, user_id → users ON DELETE CASCADE, created_at)`, con PK `(review_id, user_id)` (idempotencia con `ON CONFLICT DO NOTHING`) e índice `(user_id, created_at DESC, review_id DESC)` para el listado.
+  - `reviews.saves_count` lo mantiene `apply_review_save_delta` con deltas, como `likes_count`. Es interno y no sale en la API.
+- **Popularidad:** `popularity_score` es una columna generada; para cambiar su fórmula hay que recrearla (reescribe `reviews`). Ahora vale `2·likes + 3·guardados + 4·comentarios`, el doble de `likes + 1,5·guardados + 2·comentarios`, para seguir en enteros. El orden es el mismo. No hay índices sobre la columna y el cursor de "Para ti" lleva el puntaje, así que los cursores emitidos antes del despliegue quedan desalineados una página.
+- **`updated_at` (corrección):** `trigger_reviews_updated_at` era `BEFORE UPDATE`, así que también saltaba con los `UPDATE` de los contadores (Me gusta, comentarios y ahora guardados). Ahora es `BEFORE UPDATE OF title, content, song_id, album_id, artist_id`.
+- **`saved_by_me`:** un `EXISTS` sobre `review_saves` en las cuatro consultas que devuelven reseñas (`GetReviewByID`, `ListReviewsByTarget`, `ListPopularFeed`, `ListFollowingFeed`), en la misma posición, para que sus filas sigan convirtiéndose a `ListReviewsByTargetRow`.
+- **Listado:** `ListSavedReviews` (`feed.sql`) tiene las mismas columnas más `saved_at`, con keyset `(saved_at, review_id)`. `FeedService.Saved` lo convierte, reutiliza `reviews()` (resúmenes de los objetivos en paralelo) y añade `SavedAt`. El cursor tiene su propio scope (`saved-reviews`).
+- **Guardar:** `SocialService.Save/Unsave`, como `setLike`: comprueba que la reseña existe (404) y traduce la violación de FK (reseña borrada a la vez) a 404.
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261210000022_review_saves.sql`, `db/queries/social.sql` (`SaveReview`, `UnsaveReview`), `db/queries/feed.sql` (`ListSavedReviews`), `saved_by_me` en `reviews.sql` y `feed.sql` |
+| Dominio | `domain/review.go` (`Review.SavedAt`), `domain/social.go` (`SaveResult`, `SavedReviewsPage`) |
+| Puertos | `SocialStore` y `FeedStore` en `ports/social_ports.go` |
+| Servicios | `social_service.go` (`Save`, `Unsave`), `feed_service.go` (`Saved`), `review_service.go` (`reviewFromRow`) |
+| HTTP | `handlers_social.go` (`Save`, `Unsave`, `SavedReviews`), rutas en `router.go` (`/users/me/saved-reviews` antes de `/users/{id}`) |
+
+**Verificación:** unitarias (`social_service_test.go`, `feed_service_test.go`, `router_test.go`), `TestGuardadosContraPostgres` (`make test-db`), migración en ambos sentidos y prueba manual por la API (detalle en `docs/solicitudes.md`).

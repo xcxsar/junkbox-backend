@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -18,7 +19,9 @@ type fakeSocial struct {
 	users   map[uuid.UUID]string // id → username
 	follows map[[2]uuid.UUID]bool
 	likes   map[[2]uuid.UUID]bool
+	saves   map[[2]uuid.UUID]bool
 	reviews map[uuid.UUID]bool
+	saveErr error
 	lastArg sqlc.GetPublicProfileParams
 
 	// Búsqueda de usuarios: lo que devuelve y con qué se llamó.
@@ -27,7 +30,7 @@ type fakeSocial struct {
 }
 
 func newFakeSocial() *fakeSocial {
-	return &fakeSocial{users: map[uuid.UUID]string{}, follows: map[[2]uuid.UUID]bool{}, likes: map[[2]uuid.UUID]bool{}, reviews: map[uuid.UUID]bool{}}
+	return &fakeSocial{users: map[uuid.UUID]string{}, follows: map[[2]uuid.UUID]bool{}, likes: map[[2]uuid.UUID]bool{}, saves: map[[2]uuid.UUID]bool{}, reviews: map[uuid.UUID]bool{}}
 }
 
 func (f *fakeSocial) GetPublicProfile(_ context.Context, arg sqlc.GetPublicProfileParams) (sqlc.GetPublicProfileRow, error) {
@@ -77,6 +80,19 @@ func (f *fakeSocial) SearchUsers(_ context.Context, arg sqlc.SearchUsersParams) 
 
 func (f *fakeSocial) LikeReview(_ context.Context, arg sqlc.LikeReviewParams) error {
 	f.likes[[2]uuid.UUID{arg.ReviewID, arg.UserID}] = true
+	return nil
+}
+
+func (f *fakeSocial) SaveReview(_ context.Context, arg sqlc.SaveReviewParams) error {
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	f.saves[[2]uuid.UUID{arg.ReviewID, arg.UserID}] = true
+	return nil
+}
+
+func (f *fakeSocial) UnsaveReview(_ context.Context, arg sqlc.UnsaveReviewParams) error {
+	delete(f.saves, [2]uuid.UUID{arg.ReviewID, arg.UserID})
 	return nil
 }
 
@@ -173,6 +189,52 @@ func TestLikeEsIdempotenteYDevuelveElConteo(t *testing.T) {
 		t.Fatalf("reseña inexistente: esperaba ErrNotFound, obtuve %v", err)
 	}
 }
+
+// --- guardados (REV-01) ---
+
+func TestSaveEsIdempotenteYPrivado(t *testing.T) {
+	store := newFakeSocial()
+	review, me := uuid.New(), uuid.New()
+	store.reviews[review] = true
+	svc := NewSocialService(store)
+	ctx := context.Background()
+
+	for range 2 {
+		res, err := svc.Save(ctx, me, review)
+		if err != nil || !res.Saved || res.ReviewID != review {
+			t.Fatalf("save: %+v %v", res, err)
+		}
+	}
+	if len(store.saves) != 1 {
+		t.Fatalf("guardados: %v", store.saves)
+	}
+	if b, _ := json.Marshal(domain.SaveResult{ReviewID: review, Saved: true}); strings.Contains(string(b), "count") {
+		t.Errorf("la respuesta no lleva contador: %s", b)
+	}
+	for range 2 {
+		res, err := svc.Unsave(ctx, me, review)
+		if err != nil || res.Saved {
+			t.Fatalf("unsave: %+v %v", res, err)
+		}
+	}
+	if len(store.saves) != 0 {
+		t.Fatalf("debe quitarse: %v", store.saves)
+	}
+	if _, err := svc.Save(ctx, me, uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("reseña inexistente: %v", err)
+	}
+	// Borrada entre la comprobación y el INSERT (violación de FK).
+	store.saveErr = fkViolation{}
+	if _, err := svc.Save(ctx, me, review); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("carrera con el borrado: %v", err)
+	}
+}
+
+// fkViolation imita a *pgconn.PgError con SQLSTATE 23503.
+type fkViolation struct{}
+
+func (fkViolation) Error() string    { return "foreign key violation" }
+func (fkViolation) SQLState() string { return "23503" }
 
 // --- búsqueda de usuarios (SEARCH-04) ---
 

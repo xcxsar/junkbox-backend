@@ -248,6 +248,23 @@ func (q *Queries) ListFollowing(ctx context.Context, arg ListFollowingParams) ([
 	return items, nil
 }
 
+const saveReview = `-- name: SaveReview :exec
+INSERT INTO review_saves (review_id, user_id)
+VALUES ($1, $2)
+ON CONFLICT DO NOTHING
+`
+
+type SaveReviewParams struct {
+	ReviewID uuid.UUID `json:"review_id"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+// REV-01: guardar una reseña (privado). Idempotentes, como los Me gusta.
+func (q *Queries) SaveReview(ctx context.Context, arg SaveReviewParams) error {
+	_, err := q.db.ExecContext(ctx, saveReview, arg.ReviewID, arg.UserID)
+	return err
+}
+
 const searchUsers = `-- name: SearchUsers :many
 WITH input AS (
     SELECT lower(f_unaccent($3::text)) AS q
@@ -349,5 +366,20 @@ type UnlikeReviewParams struct {
 
 func (q *Queries) UnlikeReview(ctx context.Context, arg UnlikeReviewParams) error {
 	_, err := q.db.ExecContext(ctx, unlikeReview, arg.ReviewID, arg.UserID)
+	return err
+}
+
+const unsaveReview = `-- name: UnsaveReview :exec
+DELETE FROM review_saves
+WHERE review_id = $1 AND user_id = $2
+`
+
+type UnsaveReviewParams struct {
+	ReviewID uuid.UUID `json:"review_id"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) UnsaveReview(ctx context.Context, arg UnsaveReviewParams) error {
+	_, err := q.db.ExecContext(ctx, unsaveReview, arg.ReviewID, arg.UserID)
 	return err
 }

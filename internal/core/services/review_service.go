@@ -252,6 +252,7 @@ func reviewFromRow(r sqlc.ListReviewsByTargetRow) domain.Review {
 		LikesCount:      r.LikesCount,
 		CommentsCount:   r.CommentsCount,
 		LikedByMe:       r.LikedByMe,
+		SavedByMe:       r.SavedByMe,
 		FollowingAuthor: r.FollowingAuthor,
 		Author: domain.ReviewAuthor{
 			ID:          r.UserID,

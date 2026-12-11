@@ -210,6 +210,7 @@ type Review struct {
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
 	CommentsCount   int32          `json:"comments_count"`
+	SavesCount      int32          `json:"saves_count"`
 	PopularityScore sql.NullInt32  `json:"popularity_score"`
 }
 
@@ -225,6 +226,12 @@ type ReviewComment struct {
 }
 
 type ReviewLike struct {
+	ReviewID  uuid.UUID `json:"review_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type ReviewSafe struct {
 	ReviewID  uuid.UUID `json:"review_id"`
 	UserID    uuid.UUID `json:"user_id"`
 	CreatedAt time.Time `json:"created_at"`
