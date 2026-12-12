@@ -124,6 +124,72 @@ Ninguno funcional: `EMAIL_PATTERN` en `auth.validation.ts` ya exige `usuario@dom
 
 ---
 
+### AUTH-07 · Límite de intentos al iniciar sesión
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-11
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+`POST /auth/login` no limitaba los intentos fallidos, y con el sitio publicado cualquiera podía probar contraseñas sin límite contra una cuenta. Se pidió contar los fallos por cuenta (`identifier` normalizado) y por IP, por ejemplo 5 en 15 minutos por cuenta y 20 por IP, y responder `429` con `Retry-After` mientras durara el bloqueo. Además, se pidió no revelar si la cuenta existe (un identificador inexistente cuenta igual), que un inicio de sesión correcto reiniciara el contador de la cuenta, y reutilizar el mecanismo de `password_attempts` (USER-02) si convenía.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Almacenamiento | Tabla nueva `login_attempts` | Generalizar `password_attempts` (va por `user_id` y una cuenta inexistente no lo tiene); en memoria (se pierde al reiniciar) |
+| Clave de la cuenta | `user_id` si existe (email y username comparten contador); si no, el identificador normalizado | Siempre el identificador (10 intentos: 5 por email y 5 por username) |
+| Ventana | Deslizante de 15 min, como USER-02 | Bloqueo fijo de 15 min desde el 5.º fallo |
+| Límite por cuenta | **5 por cuenta+IP**, con un tope de 50 por cuenta desde todas las IPs | 5 por cuenta, como en la solicitud: cualquiera podría bloquear a otra persona a propósito |
+| Límite por IP | 20, con las IPv6 agrupadas por `/64` | IP exacta (con IPv6 se esquiva) |
+| IP del cliente | `X-Forwarded-For` solo de proxies en `TRUSTED_PROXIES` | Solo `RemoteAddr` (con un proxy delante, todos compartirían la IP); dejar `RealIP` (se falsifica) |
+| Login correcto | Marca los fallos de la cuenta (`cleared_at`): dejan de contar para ella y siguen contando para la IP | Borrarlos (entrar a una cuenta propia reiniciaría el límite de la IP) |
+| Durante el bloqueo | `429` sin comparar la contraseña, aunque sea correcta; el intento no cuenta | Contarlo también (un cliente que reintenta nunca saldría) |
+| Otros flujos | Recuperar la contraseña por correo y cambiarla con sesión iniciada también reinician la cuenta | — |
+| Configuración | Constantes | Variables de entorno |
+| N del mensaje | Minutos redondeados hacia arriba, mínimo 1 | `humanDuration` (redondea al más cercano y puede prometer menos tiempo del real) |
+
+Se aparta de la solicitud en un punto: el límite de 5 es por **cuenta+IP**, no solo por cuenta. Con 5 por cuenta, cualquiera podría dejar a otra persona sin poder entrar con solo fallar 5 veces cada 15 minutos. Para el frontend no cambia nada: recibe el mismo `429`.
+
+También se cambió cómo se obtiene la IP del cliente: `chi middleware.RealIP` aceptaba `X-Forwarded-For` de cualquiera, y con eso el límite por IP se esquivaba.
+
+#### Contrato de la API
+
+`POST /api/v1/auth/login`, en una ventana deslizante de 15 minutos: con 5 fallos de la misma cuenta desde la misma IP, 50 de la cuenta desde cualquier IP o 20 desde la IP contra cualquier cuenta, responde:
+
+```
+HTTP/1.1 429 Too Many Requests
+Retry-After: 899
+
+{ "error": "demasiados intentos; inténtalo de nuevo en 15 minutos" }
+```
+
+- `Retry-After` va en segundos, hasta que sale de la ventana el fallo más antiguo. `N` es ese tiempo en minutos redondeado hacia arriba (mínimo 1; "1 minuto" en singular).
+- Mientras dura, ni la contraseña correcta pasa. Un identificador inexistente recibe exactamente lo mismo.
+- Fuera del bloqueo nada cambia: `401 { "error": "credenciales inválidas" }`.
+
+#### Impacto en el frontend
+
+El que se pidió: Iniciar sesión muestra el `error` del `429` y deshabilita el botón hasta que se cumple `Retry-After`, con el mismo patrón que "Cambiar contraseña". El `429` del login no indica sesión expirada.
+
+#### Despliegue
+
+- Migración nueva: `20261211000023_login_attempts.sql`.
+- **`TRUSTED_PROXIES`:** si el backend está detrás de un proxy inverso o un túnel, hay que poner su IP o CIDR (p. ej. `TRUSTED_PROXIES=127.0.0.1,::1` si el proxy corre en la misma máquina). Sin ella, todo el tráfico llega con la IP del proxy y el límite de 20 por IP bloquearía a todos los usuarios a la vez. El servidor lo avisa en el log la primera vez que llega un `X-Forwarded-For` sin proxies configurados.
+
+#### Pendiente / fuera de alcance
+
+- No se avisa por correo al dueño de una cuenta bloqueada: se podría usar para inundarle el buzón.
+- `POST /auth/password/forgot` y `POST /auth/register` no tienen límite por IP.
+
+#### Verificación
+
+- `go test ./...`: `login_limit_test.go` (cada contador, ventana deslizante, email y username, identificador inexistente y con forma de UUID, reinicio que conserva la IP, agrupación de IPv6, redondeo de minutos), `client_ip_test.go` (XFF de proxy confiable y no confiable, falsificado, varias cabeceras, malformado, IPv6) y `TestTrustedProxies`.
+- `make test-db`: `TestLoginAttemptsContraPostgres` y `TestAccountTxReiniciaIntentosDeLogin`.
+- Prueba manual contra el servidor local: 5 × `401` y luego `429` con `Retry-After: 899` y el mensaje esperado. Un `X-Forwarded-For` falso no cambió la IP contada y salió el aviso en el log. Las filas de prueba se borraron.
+
+---
+
 ### HOME-01 · Endpoint de recomendaciones / feed de Inicio
 
 - **Estado:** Resuelta · **Fecha:** 2026-11-16

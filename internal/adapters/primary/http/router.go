@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/netip"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -43,12 +44,15 @@ type RouterOptions struct {
 	// AllowedOrigins son los orígenes del frontend admitidos por CORS. Si
 	// está vacía, se rechaza cualquier origen.
 	AllowedOrigins []string
+	// TrustedProxies son los proxies de los que se acepta X-Forwarded-For
+	// para obtener la IP del cliente (AUTH-07). Vacía = la IP de la conexión.
+	TrustedProxies []netip.Prefix
 }
 
 // NewRouter construye el árbol de rutas Chi.
 func NewRouter(opts RouterOptions) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RealIP)
+	r.Use(chimw.ClientIP(opts.TrustedProxies))
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(corsHandler(opts.AllowedOrigins))

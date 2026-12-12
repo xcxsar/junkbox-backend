@@ -117,6 +117,7 @@ cp .env.template .env
 - `SEARCH_FALLBACK_THRESHOLD` (opcional, por defecto `0.8`): puntaje mínimo (`strict_word_similarity`, mayor que 0 y hasta 1) del mejor resultado local para no consultar Spotify.
 - `SEARCH_ENRICH_BUDGET` (opcional, por defecto `2s`): cuánto espera la búsqueda a Spotify para completar las imágenes de artista y las portadas que faltan. Lo que no termina a tiempo lo completa un worker en segundo plano.
 - `CORS_ALLOWED_ORIGINS` (opcional, por defecto `http://localhost:5173`): orígenes del frontend, separados por coma, que pueden llamar a la API desde el navegador. Cada uno debe ser `http(s)://host[:puerto]` exacto, sin `/` final ni comodines; cualquier otro origen se rechaza.
+- `TRUSTED_PROXIES` (opcional, por defecto vacía): proxies inversos o túneles de confianza, separados por coma, como CIDR (`10.0.0.0/8`) o IP sueltas (`127.0.0.1`). Solo de ellos se acepta `X-Forwarded-For` para saber la IP del cliente, que usa el límite de intentos de login (AUTH-07). Vacía, se usa siempre la IP de la conexión. **Si el backend está detrás de un proxy, hay que configurarla:** sin ella todas las peticiones llegan con la IP del proxy y el límite de 20 fallos por IP sería el mismo para todos los usuarios. El servidor lo avisa en el log la primera vez que llega un `X-Forwarded-For` sin proxies configurados.
 - `TERMS_VERSION` (opcional, por defecto `2026-11-12`, hasta 50 caracteres): versión vigente de los Términos de Servicio y la Política de Privacidad. Se guarda en `user_consents` en cada registro; hay que actualizarla al publicar documentos nuevos.
 - `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA con la que el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día cuando el cliente no envía `tz`.
 - `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan las sugerencias de usuarios (`GET /api/v1/users/suggestions`).
@@ -488,6 +489,16 @@ curl -i -X POST http://localhost:8080/api/v1/auth/login \
 }
 ```
 
+**Errores:**
+- `400 Bad Request`: falta `identifier` o `password`, o el JSON está mal formado.
+- `401 Unauthorized`: `{ "error": "credenciales inválidas" }`, tanto si la cuenta no existe como si la contraseña es incorrecta. Cuenta como intento fallido.
+- `429 Too Many Requests`: `{ "error": "demasiados intentos; inténtalo de nuevo en N minutos" }` con `Retry-After` (segundos). Límite de intentos (AUTH-07), en una ventana deslizante de 15 minutos:
+  - 5 fallos de la misma cuenta desde la misma IP;
+  - 50 fallos de la misma cuenta desde cualquier IP;
+  - 20 fallos desde la misma IP contra cualquier cuenta (las IPv6 se agrupan por su prefijo `/64`).
+
+  Mientras dura el bloqueo ni la contraseña correcta pasa, y los intentos rechazados no cuentan. Un identificador que no existe cuenta igual y recibe la misma respuesta, así que el `429` no revela si la cuenta existe. El correo y el username de una misma cuenta comparten contador. `N` se redondea hacia arriba (mínimo 1) y `Retry-After` marca cuándo sale de la ventana el fallo más antiguo. Un inicio de sesión correcto, recuperar la contraseña por correo (endpoint 8) o cambiarla con sesión iniciada (endpoint 33) reinician los fallos de la cuenta. Los fallos siguen contando para la IP.
+
 ---
 
 #### 4. Rotación de Refresh Token (`POST /api/v1/auth/refresh`)
@@ -592,7 +603,7 @@ El correo lleva un enlace a `FRONTEND_URL/restablecer-contrasena#token=…`, vá
 ---
 
 #### 8. Restablecimiento de Contraseña (`POST /api/v1/auth/password/reset`)
-Cambia la contraseña con el token del enlace. Además, marca el correo como verificado, **cierra todas las sesiones** del usuario (refresh tokens y access tokens) y le envía un aviso de que su contraseña cambió.
+Cambia la contraseña con el token del enlace. Además, marca el correo como verificado, **cierra todas las sesiones** del usuario (refresh tokens y access tokens), reinicia sus inicios de sesión fallidos (AUTH-07: es la salida para quien quedó bloqueado) y le envía un aviso de que su contraseña cambió.
 
 **Cuerpo de la petición (JSON):**
 - `token` (string, obligatorio): Token del enlace del correo.
@@ -1661,7 +1672,7 @@ La respuesta tarda entre 0,5 y 1,5 s. Hay tres comparaciones o cálculos con bcr
 - `401 Unauthorized`:
   - `{ "error": "la contraseña actual es incorrecta" }`: cuenta como intento fallido. **No significa que la sesión expiró**: el interceptor del cliente no debe refrescar el token ni cerrar la sesión ante este mensaje.
   - `{ "error": "no autorizado" }`: sin token o con un token inválido, como en cualquier ruta protegida.
-- `429 Too Many Requests`: 5 contraseñas actuales incorrectas en la última hora. Mientras dure, ni la correcta pasa. Incluye `Retry-After` (segundos hasta que el intento más antiguo salga de la hora). Cambiar la contraseña con éxito reinicia el contador.
+- `429 Too Many Requests`: 5 contraseñas actuales incorrectas en la última hora. Mientras dure, ni la correcta pasa. Incluye `Retry-After` (segundos hasta que el intento más antiguo salga de la hora). Cambiar la contraseña con éxito reinicia el contador, y también los inicios de sesión fallidos de la cuenta (AUTH-07).
 
 ---
 
@@ -1778,7 +1789,7 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 - `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario.
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
 - `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo (con `review_id`, endpoint 18).
-- `429 Too Many Requests`: cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla. Incluye la cabecera `Retry-After` (segundos).
+- `429 Too Many Requests`: demasiados inicios de sesión fallidos (endpoint 3), cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla. Incluye la cabecera `Retry-After` (segundos).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).
 

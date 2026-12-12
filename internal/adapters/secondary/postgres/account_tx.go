@@ -52,8 +52,9 @@ func (a *AccountTx) IssueEmailToken(ctx context.Context, tok ports.IssuedEmailTo
 }
 
 // ResetPassword consume el token, cambia la contraseña, marca el email como
-// verificado (recibir el correo lo demuestra), cierra todas las sesiones y
-// encola el aviso.
+// verificado (recibir el correo lo demuestra), cierra todas las sesiones,
+// reinicia los fallos de login de la cuenta (AUTH-07: es la salida para quien
+// quedó bloqueado) y encola el aviso.
 func (a *AccountTx) ResetPassword(ctx context.Context, tokenHash, newHash string, notify func(sqlc.User) (domain.Email, error)) error {
 	return runInTx(ctx, a.db, func(q *sqlc.Queries) error {
 		userID, err := consume(ctx, q, tokenHash, domain.PurposePasswordReset)
@@ -72,6 +73,9 @@ func (a *AccountTx) ResetPassword(ctx context.Context, tokenHash, newHash string
 		if err := q.RevokeAllUserAccessTokens(ctx, userID); err != nil {
 			return fmt.Errorf("postgres: corte global de access tokens: %w", err)
 		}
+		if err := q.ClearLoginAttempts(ctx, domain.LoginAccountKey(userID)); err != nil {
+			return fmt.Errorf("postgres: reiniciar intentos de login: %w", err)
+		}
 		user, err := q.GetUserByID(ctx, userID)
 		if err != nil {
 			return fmt.Errorf("postgres: leer usuario: %w", err)
@@ -86,9 +90,9 @@ func (a *AccountTx) ResetPassword(ctx context.Context, tokenHash, newHash string
 
 // ChangePassword implementa ports.PasswordChangeTx (USER-02): cambia la
 // contraseña con sesión iniciada, cierra todas las sesiones, invalida los
-// enlaces de recuperación pendientes, borra los intentos fallidos y encola el
-// aviso. Devuelve el revoked_before del corte global (el NOW() de la
-// transacción).
+// enlaces de recuperación pendientes, borra los intentos fallidos (también
+// reinicia los de login, AUTH-07) y encola el aviso. Devuelve el
+// revoked_before del corte global (el NOW() de la transacción).
 func (a *AccountTx) ChangePassword(ctx context.Context, userID uuid.UUID, newHash string, notify func(sqlc.User) (domain.Email, error)) (time.Time, error) {
 	var cut time.Time
 	err := runInTx(ctx, a.db, func(q *sqlc.Queries) error {
@@ -110,6 +114,9 @@ func (a *AccountTx) ChangePassword(ctx context.Context, userID uuid.UUID, newHas
 		}
 		if err := q.DeletePasswordAttempts(ctx, userID); err != nil {
 			return fmt.Errorf("postgres: borrar intentos fallidos: %w", err)
+		}
+		if err := q.ClearLoginAttempts(ctx, domain.LoginAccountKey(userID)); err != nil {
+			return fmt.Errorf("postgres: reiniciar intentos de login: %w", err)
 		}
 		user, err := q.GetUserByID(ctx, userID)
 		if err != nil {

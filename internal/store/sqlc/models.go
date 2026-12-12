@@ -169,6 +169,14 @@ type Follow struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type LoginAttempt struct {
+	ID         uuid.UUID    `json:"id"`
+	AccountKey string       `json:"account_key"`
+	Ip         string       `json:"ip"`
+	CreatedAt  time.Time    `json:"created_at"`
+	ClearedAt  sql.NullTime `json:"cleared_at"`
+}
+
 type PasswordAttempt struct {
 	ID        uuid.UUID `json:"id"`
 	UserID    uuid.UUID `json:"user_id"`

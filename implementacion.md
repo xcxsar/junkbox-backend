@@ -897,7 +897,7 @@ junkbox-backend/
 ├── db/
 │   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
 │   ├── migrations/
-│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02); user_preferences (PREF-01)
+│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02); user_preferences (PREF-01); login_attempts (AUTH-07)
 │   ├── scripts/                 # ingest_songs.sql, truncate_all.sql, backfill_artists.sql (F3)
 │   └── seed/
 ├── internal/
@@ -910,7 +910,9 @@ junkbox-backend/
 │   │   │       │   └── review_dto.go             # F4 y comentarios (HOME-04)
 │   │   │       ├── middleware/
 │   │   │       │   ├── auth_middleware.go        # AuthMiddleware + RevocationChecker
-│   │   │       │   └── auth_middleware_test.go
+│   │   │       │   ├── auth_middleware_test.go
+│   │   │       │   ├── client_ip.go              # AUTH-07: IP del cliente con TRUSTED_PROXIES (sustituye a chi RealIP)
+│   │   │       │   └── client_ip_test.go
 │   │   │       ├── handlers_account.go           # AUTH-02: recuperación de contraseña y verificación de correo
 │   │   │       ├── handlers_account_test.go
 │   │   │       ├── handlers_auth.go              # incluye ChangePassword (USER-02)
@@ -967,7 +969,7 @@ junkbox-backend/
 │   │   │   ├── social.go            # HOME-04, HOME-05 y SEARCH-04: FeedPage, PublicProfile, FollowPage, Comment, SuggestionPage, UserSearchResult
 │   │   │   └── user.go              # UserProfile, TokenPair, AccessClaims, consentimientos, errores de dominio (+ ErrUsernameTaken, ErrEmailTaken, RateLimitError, USER-01; ErrWrongPassword, USER-02)
 │   │   ├── ports/
-│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager; ProfileStore (USER-01); PasswordAttemptStore, PasswordChangeTx (USER-02); PreferencesStore (PREF-01)
+│   │   │   ├── auth_ports.go            # UserStore, TokenStore, RevocationStore, PasswordHasher, TokenManager; ProfileStore (USER-01); PasswordAttemptStore, PasswordChangeTx (USER-02); PreferencesStore (PREF-01); LoginAttemptStore (AUTH-07)
 │   │   │   ├── mail_ports.go            # AUTH-02: Mailer y stores de tokens de correo y outbox
 │   │   │   ├── music_ports.go           # F3: CatalogStore, CatalogImporter, MusicProvider, AudioFeaturesProvider, EmbeddingStore, EmbeddingQueue
 │   │   │   ├── recommendation_ports.go  # HOME-01: RecommendationStore
@@ -3582,3 +3584,69 @@ Producto decidió no mostrar ubicación ni oyentes mensuales: Spotify no los da 
 | Servicio | `music_service.go` (`GetArtist`) |
 
 **Verificación:** `TestGetArtistTraeContadoresDelCatalogo` (unitaria), `TestContadoresDelArtistaContraPostgres` (`make test-db`), `EXPLAIN ANALYZE` y prueba manual por la API (detalle en `docs/solicitudes.md`).
+
+## 24. AUTH-07: Límite de Intentos al Iniciar Sesión
+
+`POST /auth/login` limita los fallos para frenar la fuerza bruta. El contrato está en el README (endpoint 3) y las decisiones en [`docs/solicitudes.md` (AUTH-07)](docs/solicitudes.md).
+
+### 24.1 Límites
+
+Ventana deslizante de 15 minutos (`loginAttemptWindow`), con tres contadores que se comprueban juntos:
+
+| Contador | Clave | Límite | Contra qué |
+|---|---|---|---|
+| Cuenta+IP | `account_key` + `ip` | 5 | Quien adivina la contraseña de una cuenta |
+| Cuenta | `account_key` | 50 | Fuerza bruta distribuida en muchas IPs |
+| IP | `ip` | 20 | Quien prueba muchas cuentas desde una IP |
+
+- **`account_key`:** `user:<uuid>` si la cuenta existe (el email y el username comparten contador), o `id:<identificador normalizado>` si no. El prefijo evita que escribir el UUID de alguien como identificador cuente contra su cuenta. Está en `domain.LoginAccountKey` y `domain.LoginIdentifierKey`.
+- **`ip`:** la IPv4 tal cual, o el prefijo `/64` de una IPv6 (`loginIPKey`).
+- **¿Por qué cuenta+IP y no solo la cuenta?** Con 5 fallos por cuenta, cualquiera podría dejar a otra persona sin poder entrar. Para hacerlo ahora hacen falta 10 IPs (el tope de 50), y la víctima siempre puede recuperar la contraseña por correo.
+- Las cifras son constantes en `services/login_limit.go`, como `maxPasswordAttemptsPerHour` en USER-02.
+
+### 24.2 Esquema y Queries
+
+`db/migrations/20261211000023_login_attempts.sql` crea `login_attempts (id, account_key, ip, created_at, cleared_at)` con índices `(account_key, created_at)` e `(ip, created_at)`. No tiene FK a `users`, porque los identificadores inexistentes también cuentan. Las queries están en `db/queries/login_attempts.sql`:
+
+- `InsertLoginAttempt` devuelve el `id`.
+- `CountRecentLoginAttempts`: los tres conteos con `COUNT(*) FILTER`, cada uno con su intento más antiguo (`NOW()` si no hay), sin contar `exclude_id`. Las filas con `cleared_at` solo cuentan para la IP.
+- `DeleteLoginAttempt` y `ClearLoginAttempts` (marca `cleared_at` en los de la cuenta).
+- `PurgeOldLoginAttempts`: la ejecuta la purga horaria de `cmd/server.go` y borra los de más de 15 minutos.
+
+### 24.3 Flujo de `AuthService.Login`
+
+1. Normaliza el identificador y busca al usuario. Un error de BD distinto de `sql.ErrNoRows` es un 500 y no cuenta como intento.
+2. **Reserva** (`reserveLoginAttempt`): inserta el intento *antes* de bcrypt y después cuenta los demás. Si contara primero, N peticiones en paralelo verían todas el contador sin el intento de las otras y probarían N contraseñas durante los ~250 ms de bcrypt. Como se inserta antes, cada una ve a las demás. En una carrera se puede rechazar alguna que habría cabido, pero nunca pasan más de las permitidas.
+3. Si algún contador llegó a su límite, borra su propio intento (los rechazados no cuentan, así el bloqueo no se alarga solo) y devuelve `*domain.RateLimitError` sin comparar la contraseña. Ni la correcta pasa, y una cuenta inexistente recibe lo mismo. `RetryAt` es el más tardío de los `oldest + 15 min` de los contadores agotados. El mensaje redondea los minutos hacia arriba (`ceilMinutes`, mínimo 1).
+4. Compara con bcrypt (o con `dummyHash` si la cuenta no existe). Si falla, la fila reservada queda como fallo.
+5. **Correcto** (`clearLoginFailures`): borra la fila reservada y marca los fallos de la cuenta. No se borran, porque siguen contando para la IP: si se borraran, un atacante con una cuenta propia podría reiniciar el límite de su IP entrando a ella. Un error al limpiar solo se registra en el log y no impide entrar.
+
+Para retirar filas se usa `context.WithoutCancel`: si el cliente corta la conexión, su intento no debe quedar contando como fallo. `ResetPassword` y `ChangePassword` (`postgres.AccountTx`) también llaman a `ClearLoginAttempts` dentro de su transacción.
+
+### 24.4 IP del Cliente (`middleware.ClientIP`)
+
+Sustituye a `chi middleware.RealIP`, que acepta `X-Forwarded-For` y `X-Real-IP` de cualquiera: con él, el límite por IP se esquivaba cambiando la cabecera. `ClientIP(cfg.TrustedProxies)` deja en `r.RemoteAddr` la IP sin puerto:
+
+- Si la conexión no viene de un proxy de `TRUSTED_PROXIES`, se usa la IP de la conexión.
+- Si viene de uno, recorre `X-Forwarded-For` de derecha a izquierda saltando los proxies de confianza. La primera IP que no es de confianza es la del cliente. Lo que queda a su izquierda lo pudo escribir el propio cliente. Una entrada malformada corta el recorrido.
+- Con `TRUSTED_PROXIES` vacía y una petición con `X-Forwarded-For`, avisa una sola vez en el log: detrás de un proxy, todos los usuarios compartirían el límite por IP.
+
+El handler pasa la IP al servicio con `requestIP(r)`.
+
+### 24.5 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261211000023_login_attempts.sql`, `db/queries/login_attempts.sql` |
+| Dominio | `domain/user.go` (`LoginAccountKey`, `LoginIdentifierKey`; reutiliza `RateLimitError`) |
+| Puerto | `LoginAttemptStore` en `ports/auth_ports.go` |
+| Servicio | `login_limit.go` (límites, reserva, limpieza, `loginIPKey`, `ceilMinutes`); `auth_service.go` (`Login` recibe la IP) |
+| Adaptadores | `middleware/client_ip.go`; `router.go` (`RouterOptions.TrustedProxies`); `handlers_auth.go` (`requestIP`); `postgres/account_tx.go` (reinicio en `ResetPassword` y `ChangePassword`) |
+| Configuración | `config.go` (`TRUSTED_PROXIES`) |
+| Cableado | `cmd/server.go`: `authSvc.SetLoginAttempts(queries)`, `TrustedProxies` y la purga |
+
+### 24.6 Verificación
+
+- Unitarias: `login_limit_test.go` (5 fallos por cuenta+IP y otra IP libre; ventana deslizante; email y username comparten contador; inexistente cuenta igual; UUID como identificador; tope por cuenta; límite por IP; el login correcto reinicia la cuenta pero no la IP; `loginIPKey`; `ceilMinutes`), `client_ip_test.go` y `TestTrustedProxies`.
+- Contra PostgreSQL (`make test-db`): `TestLoginAttemptsContraPostgres` (conteos, `exclude_id`, `cleared_at`, purga) y `TestAccountTxReiniciaIntentosDeLogin`.
+- Prueba manual: 5 × `401` y luego `429` con `Retry-After: 899` y `"demasiados intentos; inténtalo de nuevo en 15 minutos"`. Un `X-Forwarded-For` falso no cambió la IP contada y salió el aviso en el log.

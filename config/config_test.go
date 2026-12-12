@@ -263,3 +263,35 @@ func TestSpotifyLinkIncompletaOInvalida(t *testing.T) {
 		})
 	}
 }
+
+// AUTH-07: TRUSTED_PROXIES admite CIDR e IP sueltas; vacía = ninguno.
+func TestTrustedProxies(t *testing.T) {
+	setRequired(t)
+	t.Setenv("TRUSTED_PROXIES", "")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Errorf("default = %v, esperaba vacía", cfg.TrustedProxies)
+	}
+
+	t.Setenv("TRUSTED_PROXIES", " 10.0.0.1/8 , 127.0.0.1, ::1 ,::ffff:172.17.0.1")
+	if cfg, err = Load(""); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	var got []string
+	for _, p := range cfg.TrustedProxies {
+		got = append(got, p.String())
+	}
+	if want := []string{"10.0.0.0/8", "127.0.0.1/32", "::1/128", "172.17.0.1/32"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("TRUSTED_PROXIES = %v, esperaba %v", got, want)
+	}
+
+	for _, v := range []string{"localhost", "10.0.0.0/33", "*"} {
+		t.Setenv("TRUSTED_PROXIES", v)
+		if _, err := Load(""); err == nil {
+			t.Errorf("esperaba error para TRUSTED_PROXIES=%q", v)
+		}
+	}
+}

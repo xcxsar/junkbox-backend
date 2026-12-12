@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -80,12 +81,21 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pair, profile, err := h.auth.Login(r.Context(), req.Identifier, req.Password)
+	pair, profile, err := h.auth.Login(r.Context(), req.Identifier, req.Password, requestIP(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, authResponse(pair, profile))
+}
+
+// requestIP es la IP del cliente. Tras chimw.ClientIP, RemoteAddr ya es
+// solo la IP; sin el middleware (tests) trae el puerto.
+func requestIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 // Refresh: POST /api/v1/auth/refresh. Exige el access token anterior en

@@ -263,7 +263,7 @@ func newEnv() *testEnv {
 
 func mustLogin(t *testing.T, env *testEnv) *domain.TokenPair {
 	t.Helper()
-	pair, _, err := env.svc.Login(context.Background(), "cesar_beltran", "Password123!")
+	pair, _, err := env.svc.Login(context.Background(), "cesar_beltran", "Password123!", testIP)
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -465,7 +465,7 @@ func TestRegisterPasswordsValidas(t *testing.T) {
 func TestLoginPorUsernameYEmail(t *testing.T) {
 	for _, id := range []string{"cesar_beltran", "CESAR@junkbox.local"} {
 		env := newEnv()
-		pair, profile, err := env.svc.Login(context.Background(), id, "Password123!")
+		pair, profile, err := env.svc.Login(context.Background(), id, "Password123!", testIP)
 		if err != nil {
 			t.Fatalf("Login(%q): %v", id, err)
 		}
@@ -477,7 +477,7 @@ func TestLoginPorUsernameYEmail(t *testing.T) {
 
 func TestLoginUsuarioInexistente(t *testing.T) {
 	env := newEnv()
-	_, _, err := env.svc.Login(context.Background(), "nadie", "Password123!")
+	_, _, err := env.svc.Login(context.Background(), "nadie", "Password123!", testIP)
 	if !errors.Is(err, domain.ErrInvalidCredentials) {
 		t.Errorf("esperaba ErrInvalidCredentials, obtuve %v", err)
 	}
@@ -485,7 +485,7 @@ func TestLoginUsuarioInexistente(t *testing.T) {
 
 func TestLoginPasswordMala(t *testing.T) {
 	env := newEnv()
-	_, _, err := env.svc.Login(context.Background(), "cesar_beltran", "wrong")
+	_, _, err := env.svc.Login(context.Background(), "cesar_beltran", "wrong", testIP)
 	if !errors.Is(err, domain.ErrInvalidCredentials) {
 		t.Errorf("esperaba ErrInvalidCredentials, obtuve %v", err)
 	}

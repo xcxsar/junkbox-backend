@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -60,6 +61,11 @@ type Config struct {
 	// frontend que pueden llamar a la API desde el navegador
 	// (default http://localhost:5173).
 	CORSAllowedOrigins []string
+	// TrustedProxies son los proxies (CIDR o IP sueltas, separados por
+	// comas) de los que se acepta X-Forwarded-For para obtener la IP del
+	// cliente, que usa el límite de intentos de login (AUTH-07). Vacía
+	// (default) = siempre la IP de la conexión.
+	TrustedProxies []netip.Prefix
 	// TermsVersion es la versión vigente de los Términos de Servicio y la
 	// Política de Privacidad; se guarda como aceptada en cada registro
 	// (default "2026-11-12"). Actualizarla al publicar documentos nuevos.
@@ -216,6 +222,12 @@ func Load(envFile string) (*Config, error) {
 	}
 	cfg.SpotifyTokenKeys = tokenKeys
 
+	trustedProxies, err := parseTrustedProxies("TRUSTED_PROXIES")
+	if err != nil {
+		return nil, err
+	}
+	cfg.TrustedProxies = trustedProxies
+
 	smtpPort, err := intOr("SMTP_PORT", 587)
 	if err != nil {
 		return nil, err
@@ -319,6 +331,25 @@ func validRedirectURI(raw string) bool {
 
 // encryptionKeyID: identificador corto de una clave (se guarda en cada valor).
 var encryptionKeyID = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+// parseTrustedProxies lee una lista de CIDR o IP sueltas separadas por
+// comas ("10.0.0.0/8,127.0.0.1"). Una IP suelta equivale a /32 o /128.
+func parseTrustedProxies(key string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range listOr(key, nil) {
+		if p, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("config: %s contiene un valor inválido (%q): se espera un CIDR (10.0.0.0/8) o una IP", key, item)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}
 
 // parseEncryptionKeys lee una lista "id:hex,id:hex" de claves AES-256 (32
 // bytes en hex, p. ej. de `openssl rand -hex 32`). Vacía devuelve nil.

@@ -82,6 +82,7 @@ func runServer(cmd *cobra.Command) {
 	})
 	authSvc.SetVerificationSender(accountSvc)
 	authSvc.SetPasswordChange(postgres.NewAccountTx(db), queries)
+	authSvc.SetLoginAttempts(queries)
 	outboxWorker := services.NewEmailOutboxWorker(postgres.NewOutboxStore(db), mailer, services.EmailOutboxWorkerConfig{})
 	outboxDone := make(chan struct{})
 	go func() {
@@ -189,6 +190,7 @@ func runServer(cmd *cobra.Command) {
 		JWT:            jwtManager,
 		Revocation:     revocationChecker,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
+		TrustedProxies: cfg.TrustedProxies,
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -221,8 +223,9 @@ func runServer(cmd *cobra.Command) {
 
 // purgeRevokedTokens borra periódicamente los access tokens revocados que
 // ya expiraron (no aportan nada una vez pasado su exp), los tokens de correo
-// vencidos, los correos ya resueltos del outbox y los intentos fallidos de
-// contraseña de más de una hora. Se detiene con ctx.
+// vencidos, los correos ya resueltos del outbox, los intentos fallidos de
+// contraseña de más de una hora y los de inicio de sesión de más de 15
+// minutos. Se detiene con ctx.
 func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -235,6 +238,7 @@ func purgeRevokedTokens(ctx context.Context, q *sqlc.Queries) {
 			purge(ctx, "tokens de correo expirados", q.PurgeExpiredEmailTokens)
 			purge(ctx, "outbox de correo", q.PurgeOldOutbox)
 			purge(ctx, "intentos de contraseña", q.PurgeOldPasswordAttempts)
+			purge(ctx, "intentos de inicio de sesión", q.PurgeOldLoginAttempts)
 			purge(ctx, "states de Spotify vencidos", q.PurgeExpiredSpotifyOAuthStates)
 			purge(ctx, "historial de sincronizaciones de discografía", q.PurgeOldCatalogSyncJobs)
 		}

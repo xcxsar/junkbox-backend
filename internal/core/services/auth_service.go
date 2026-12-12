@@ -68,6 +68,9 @@ type AuthService struct {
 	// se configuran con SetPasswordChange.
 	passwordChange   ports.PasswordChangeTx
 	passwordAttempts ports.PasswordAttemptStore
+	// loginAttempts limita los intentos de Login (AUTH-07); se configura
+	// con SetLoginAttempts. nil = sin límite.
+	loginAttempts ports.LoginAttemptStore
 	// spotifyLinks completa UserProfile.spotify (SPOT-01); nil = siempre null.
 	spotifyLinks ports.SpotifyLinkSummaryStore
 	// now y sleep se sustituyen en los tests de ChangePassword.
@@ -195,8 +198,15 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*domain.T
 }
 
 // Login valida credenciales y emite el par de tokens inicial. identifier
-// puede ser el email (si contiene "@") o el username.
-func (s *AuthService) Login(ctx context.Context, identifier, password string) (*domain.TokenPair, *domain.UserProfile, error) {
+// puede ser el email (si contiene "@") o el username; ip es la IP del
+// cliente, para el límite de intentos (AUTH-07).
+//
+// Con el límite activo, el intento se cuenta antes de comparar la
+// contraseña. Si la cuenta, la pareja cuenta+IP o la IP agotaron sus
+// fallos, devuelve *domain.RateLimitError sin comparar: ni la contraseña
+// correcta pasa, y un identificador inexistente recibe la misma respuesta.
+// Un inicio de sesión correcto reinicia los fallos de la cuenta.
+func (s *AuthService) Login(ctx context.Context, identifier, password, ip string) (*domain.TokenPair, *domain.UserProfile, error) {
 	identifier = strings.ToLower(strings.TrimSpace(identifier))
 
 	var (
@@ -208,16 +218,32 @@ func (s *AuthService) Login(ctx context.Context, identifier, password string) (*
 	} else {
 		user, err = s.users.GetUserByUsername(ctx, identifier)
 	}
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, fmt.Errorf("auth: buscar usuario: %w", err)
+	exists := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, fmt.Errorf("auth: buscar usuario: %w", err)
+	}
+
+	accountKey := domain.LoginIdentifierKey(identifier)
+	if exists {
+		accountKey = domain.LoginAccountKey(user.ID)
+	}
+	var attempt uuid.UUID
+	if s.loginAttempts != nil {
+		if attempt, err = s.reserveLoginAttempt(ctx, accountKey, loginIPKey(ip)); err != nil {
+			return nil, nil, err
 		}
+	}
+
+	if !exists {
 		// Usuario inexistente: comparar igualmente para no filtrar por tiempo.
 		_ = s.hasher.Compare(dummyHash, []byte(password))
 		return nil, nil, domain.ErrInvalidCredentials
 	}
 	if err := s.hasher.Compare(user.HashedPassword, []byte(password)); err != nil {
 		return nil, nil, domain.ErrInvalidCredentials
+	}
+	if s.loginAttempts != nil {
+		s.clearLoginFailures(ctx, attempt, accountKey)
 	}
 
 	profile, err := s.profile(ctx, user)

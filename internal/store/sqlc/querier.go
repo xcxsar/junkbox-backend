@@ -23,6 +23,9 @@ type Querier interface {
 	// ClaimNextCatalogSyncJob toma la siguiente sincronización en cola (las
 	// manuales primero) y la pasa a running.
 	ClaimNextCatalogSyncJob(ctx context.Context) (ClaimNextCatalogSyncJobRow, error)
+	// ClearLoginAttempts marca los fallos de la cuenta: dejan de contar para
+	// ella, pero siguen contando para la IP.
+	ClearLoginAttempts(ctx context.Context, accountKey string) error
 	// ConsumeEmailChangeToken es ConsumeEmailToken para email_change: además
 	// del usuario devuelve el correo nuevo que guarda el token.
 	ConsumeEmailChangeToken(ctx context.Context, tokenHash string) (ConsumeEmailChangeTokenRow, error)
@@ -34,6 +37,12 @@ type Querier interface {
 	ConsumeSpotifyOAuthState(ctx context.Context, stateHash string) (ConsumeSpotifyOAuthStateRow, error)
 	CountActiveCatalogSyncJobs(ctx context.Context) (int64, error)
 	CountRecentEmailTokens(ctx context.Context, arg CountRecentEmailTokensParams) (int64, error)
+	// CountRecentLoginAttempts cuenta los intentos de los últimos 15 minutos,
+	// sin contar el propio (exclude_id), por pareja cuenta+IP, por cuenta y por
+	// IP, con el más antiguo de cada grupo (NOW() si no hay), que marca cuándo
+	// vuelve a haber un intento disponible. Los marcados (cleared_at) solo
+	// cuentan para la IP.
+	CountRecentLoginAttempts(ctx context.Context, arg CountRecentLoginAttemptsParams) (CountRecentLoginAttemptsRow, error)
 	// CountRecentPasswordAttempts devuelve los intentos fallidos de la última
 	// hora y el más antiguo de ellos (NOW() si no hay), que marca cuándo vuelve
 	// a haber un intento disponible.
@@ -64,6 +73,7 @@ type Querier interface {
 	// DeleteEmptyDeletedRoot borra un raíz ya eliminado que se quedó sin
 	// respuestas.
 	DeleteEmptyDeletedRoot(ctx context.Context, id uuid.UUID) error
+	DeleteLoginAttempt(ctx context.Context, id uuid.UUID) error
 	DeletePasswordAttempts(ctx context.Context, userID uuid.UUID) error
 	DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
@@ -161,6 +171,9 @@ type Querier interface {
 	InsertCatalogSyncJob(ctx context.Context, arg InsertCatalogSyncJobParams) (uuid.UUID, error)
 	// new_email solo se envía con el propósito email_change (CHECK en la tabla).
 	InsertEmailToken(ctx context.Context, arg InsertEmailTokenParams) error
+	// AUTH-07. La ventana de 15 minutos debe coincidir con loginAttemptWindow
+	// (internal/core/services/login_limit.go).
+	InsertLoginAttempt(ctx context.Context, arg InsertLoginAttemptParams) (uuid.UUID, error)
 	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
 	InsertSpotifyOAuthState(ctx context.Context, arg InsertSpotifyOAuthStateParams) error
@@ -272,6 +285,7 @@ type Querier interface {
 	// PurgeOldCatalogSyncJobs borra el historial de más de 30 días (la
 	// frescura usa 7 días y el límite por usuario, 24 horas).
 	PurgeOldCatalogSyncJobs(ctx context.Context) (int64, error)
+	PurgeOldLoginAttempts(ctx context.Context) (int64, error)
 	// PurgeOldOutbox borra los correos ya resueltos: contienen enlaces con token.
 	PurgeOldOutbox(ctx context.Context) (int64, error)
 	PurgeOldPasswordAttempts(ctx context.Context) (int64, error)

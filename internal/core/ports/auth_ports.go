@@ -42,6 +42,17 @@ type PasswordAttemptStore interface {
 	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
 }
 
+// LoginAttemptStore registra los intentos de inicio de sesión (AUTH-07).
+// InsertLoginAttempt reserva el intento antes de comparar la contraseña;
+// DeleteLoginAttempt lo retira si no fue un fallo; ClearLoginAttempts
+// marca los fallos de una cuenta para que dejen de contar para ella.
+type LoginAttemptStore interface {
+	InsertLoginAttempt(ctx context.Context, arg sqlc.InsertLoginAttemptParams) (uuid.UUID, error)
+	CountRecentLoginAttempts(ctx context.Context, arg sqlc.CountRecentLoginAttemptsParams) (sqlc.CountRecentLoginAttemptsRow, error)
+	DeleteLoginAttempt(ctx context.Context, id uuid.UUID) error
+	ClearLoginAttempts(ctx context.Context, accountKey string) error
+}
+
 // PasswordChangeTx cambia la contraseña con sesión iniciada (USER-02) en
 // una transacción: guarda el hash nuevo, cierra todas las sesiones (refresh
 // tokens y corte global de access tokens), invalida los enlaces de

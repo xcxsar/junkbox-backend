@@ -55,6 +55,16 @@ type RateLimitError struct {
 
 func (e *RateLimitError) Error() string { return e.Msg }
 
+// LoginAccountKey es la clave con la que se cuentan los intentos de inicio
+// de sesión de una cuenta existente (AUTH-07). El email y el username de la
+// misma cuenta comparten contador.
+func LoginAccountKey(userID uuid.UUID) string { return "user:" + userID.String() }
+
+// LoginIdentifierKey es la clave de un identificador sin cuenta (AUTH-07).
+// El prefijo impide que un identificador con forma de UUID cuente contra la
+// cuenta con ese ID.
+func LoginIdentifierKey(identifier string) string { return "id:" + identifier }
+
 // UserProfile es el perfil público del usuario devuelto por register/login/me.
 type UserProfile struct {
 	ID            uuid.UUID `json:"id"`
