@@ -27,6 +27,20 @@ type fakeFeed struct {
 	byUser    map[uuid.UUID][]sqlc.ListUserReviewsRow
 	lastUser  sqlc.ListUserReviewsParams
 	lastCount sqlc.CountUserReviewsParams
+	// PROF-02.
+	ratings         map[uuid.UUID][]sqlc.ListUserRatingsRow
+	lastRatings     sqlc.ListUserRatingsParams
+	lastRatingCount sqlc.CountUserRatingsParams
+}
+
+func (f *fakeFeed) ListUserRatings(_ context.Context, arg sqlc.ListUserRatingsParams) ([]sqlc.ListUserRatingsRow, error) {
+	f.lastRatings = arg
+	return f.ratings[arg.UserID], nil
+}
+
+func (f *fakeFeed) CountUserRatings(_ context.Context, arg sqlc.CountUserRatingsParams) (int64, error) {
+	f.lastRatingCount = arg
+	return int64(len(f.ratings[arg.UserID])), nil
 }
 
 func (f *fakeFeed) ResolveUserID(_ context.Context, arg sqlc.ResolveUserIDParams) (uuid.UUID, error) {
@@ -327,5 +341,66 @@ func TestUserReviews(t *testing.T) {
 	empty, err := svc.UserReviews(ctx, viewer, "otro", "", "", 0)
 	if err != nil || empty.Reviews == nil || len(empty.Reviews) != 0 || empty.NextCursor != nil {
 		t.Errorf("sin reseñas: %+v, %v", empty, err)
+	}
+}
+
+// PROF-02: historial de calificaciones de un usuario.
+func TestUserRatings(t *testing.T) {
+	user := uuid.New()
+	album, review := uuid.New(), uuid.New()
+	now := time.Now()
+	songRow := sqlc.ListUserRatingsRow{ID: uuid.New(), Score: 4.5, CreatedAt: now.Add(-48 * time.Hour), UpdatedAt: now, ReviewID: &review}
+	songRow.SongID.Int32, songRow.SongID.Valid = 7, true
+	albumRow := sqlc.ListUserRatingsRow{ID: uuid.New(), Score: 3, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour), AlbumID: &album}
+	store := &fakeFeed{
+		usernames: map[string]uuid.UUID{"melomana": user},
+		ratings:   map[uuid.UUID][]sqlc.ListUserRatingsRow{user: {songRow, albumRow}},
+	}
+	summaries := &fakeSummarizer{}
+	svc := NewFeedService(store, summaries, "")
+	ctx := context.Background()
+
+	page, err := svc.UserRatings(ctx, "melomana", "", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.UserID != user || page.Total != 2 || page.Limit != 1 || page.TargetType != nil || len(page.Ratings) != 1 || page.NextCursor == nil {
+		t.Fatalf("página: %+v", page)
+	}
+	r := page.Ratings[0]
+	if r.Score != 4.5 || r.ReviewID == nil || *r.ReviewID != review || r.Target.Type != domain.TargetSong || r.Target.ID != "7" || r.Target.Summary == nil {
+		t.Errorf("calificación: %+v", r)
+	}
+	// El cursor es (updated_at, id) de la última entregada.
+	if _, err := svc.UserRatings(ctx, user.String(), "", *page.NextCursor, 1); err != nil {
+		t.Fatal(err)
+	}
+	if c := store.lastRatings; c.CursorID == nil || *c.CursorID != songRow.ID || !c.CursorUpdatedAt.Time.Equal(songRow.UpdatedAt) {
+		t.Errorf("cursor: %+v", c)
+	}
+	// Con filtro; el cursor no sirve para otro filtro ni para las reseñas.
+	filtered, err := svc.UserRatings(ctx, "melomana", domain.TargetAlbum, "", 0)
+	if err != nil || filtered.TargetType == nil || *filtered.TargetType != "album" || store.lastRatings.TargetType.String != "album" || store.lastRatingCount.TargetType.String != "album" {
+		t.Fatalf("filtro: %+v, %v", filtered, err)
+	}
+	var verr *domain.ValidationError
+	if _, err := svc.UserRatings(ctx, "melomana", domain.TargetAlbum, *page.NextCursor, 1); !errors.As(err, &verr) {
+		t.Errorf("cursor de otro filtro: %v", err)
+	}
+	store.byUser = map[uuid.UUID][]sqlc.ListUserReviewsRow{}
+	if _, err := svc.UserReviews(ctx, uuid.New(), "melomana", "", *page.NextCursor, 1); !errors.As(err, &verr) {
+		t.Errorf("cursor de calificaciones en reseñas: %v", err)
+	}
+	// Errores y lista vacía.
+	if _, err := svc.UserRatings(ctx, "nadie", "", "", 0); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("inexistente: %v", err)
+	}
+	if _, err := svc.UserRatings(ctx, "melomana", "track", "", 0); !errors.As(err, &verr) {
+		t.Errorf("target_type: %v", err)
+	}
+	store.usernames["vacio"] = uuid.New()
+	empty, err := svc.UserRatings(ctx, "vacio", "", "", 0)
+	if err != nil || empty.Ratings == nil || len(empty.Ratings) != 0 || empty.NextCursor != nil || empty.Total != 0 {
+		t.Errorf("sin calificaciones: %+v, %v", empty, err)
 	}
 }

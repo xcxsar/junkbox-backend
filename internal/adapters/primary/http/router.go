@@ -166,6 +166,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 				r.Get("/users/{id}/followers", opts.Social.Followers)
 				r.Get("/users/{id}/following", opts.Social.Following)
 				r.Get("/users/{id}/reviews", opts.Social.UserReviews)
+				r.Get("/users/{id}/ratings", opts.Social.UserRatings)
 				r.Post("/reviews/{id}/like", opts.Social.Like)
 				r.Delete("/reviews/{id}/like", opts.Social.Unlike)
 				r.Post("/reviews/{id}/save", opts.Social.Save)

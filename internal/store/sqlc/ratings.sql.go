@@ -13,6 +13,28 @@ import (
 	"github.com/google/uuid"
 )
 
+const countUserRatings = `-- name: CountUserRatings :one
+SELECT count(*) FROM ratings rt
+WHERE rt.user_id = $1
+  AND ($2::text IS NULL
+       OR ($2::text = 'song' AND rt.song_id IS NOT NULL)
+       OR ($2::text = 'album' AND rt.album_id IS NOT NULL)
+       OR ($2::text = 'artist' AND rt.artist_id IS NOT NULL))
+`
+
+type CountUserRatingsParams struct {
+	UserID     uuid.UUID      `json:"user_id"`
+	TargetType sql.NullString `json:"target_type"`
+}
+
+// CountUserRatings: total de ListUserRatings con el mismo filtro.
+func (q *Queries) CountUserRatings(ctx context.Context, arg CountUserRatingsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUserRatings, arg.UserID, arg.TargetType)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteRating = `-- name: DeleteRating :execrows
 DELETE FROM ratings WHERE id = $1
 `
@@ -194,6 +216,88 @@ func (q *Queries) GetUserRating(ctx context.Context, arg GetUserRatingParams) (R
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listUserRatings = `-- name: ListUserRatings :many
+SELECT
+    rt.id, rt.song_id, rt.album_id, rt.artist_id, rt.score, rt.created_at, rt.updated_at,
+    rv.id AS review_id
+FROM ratings rt
+LEFT JOIN reviews rv ON rv.user_id = rt.user_id
+    AND (rv.song_id = rt.song_id OR rv.album_id = rt.album_id OR rv.artist_id = rt.artist_id)
+WHERE rt.user_id = $1
+  AND ($2::text IS NULL
+       OR ($2::text = 'song' AND rt.song_id IS NOT NULL)
+       OR ($2::text = 'album' AND rt.album_id IS NOT NULL)
+       OR ($2::text = 'artist' AND rt.artist_id IS NOT NULL))
+  AND (
+    $3::uuid IS NULL
+    OR (rt.updated_at, rt.id) < ($4::timestamptz, $3::uuid)
+  )
+ORDER BY rt.updated_at DESC, rt.id DESC
+LIMIT $5::int
+`
+
+type ListUserRatingsParams struct {
+	UserID          uuid.UUID      `json:"user_id"`
+	TargetType      sql.NullString `json:"target_type"`
+	CursorID        *uuid.UUID     `json:"cursor_id"`
+	CursorUpdatedAt sql.NullTime   `json:"cursor_updated_at"`
+	MaxResults      int32          `json:"max_results"`
+}
+
+type ListUserRatingsRow struct {
+	ID        uuid.UUID     `json:"id"`
+	SongID    sql.NullInt32 `json:"song_id"`
+	AlbumID   *uuid.UUID    `json:"album_id"`
+	ArtistID  *uuid.UUID    `json:"artist_id"`
+	Score     float64       `json:"score"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	ReviewID  *uuid.UUID    `json:"review_id"`
+}
+
+// ListUserRatings: calificaciones de user_id (PROF-02), del último cambio
+// de puntaje al más antiguo (idx_ratings_user_updated). target_type (song |
+// album | artist) es opcional: NULL = todas. review_id es la reseña del
+// mismo usuario sobre el mismo objetivo, si la hay (índices únicos de
+// reviews).
+func (q *Queries) ListUserRatings(ctx context.Context, arg ListUserRatingsParams) ([]ListUserRatingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUserRatings,
+		arg.UserID,
+		arg.TargetType,
+		arg.CursorID,
+		arg.CursorUpdatedAt,
+		arg.MaxResults,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserRatingsRow
+	for rows.Next() {
+		var i ListUserRatingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SongID,
+			&i.AlbumID,
+			&i.ArtistID,
+			&i.Score,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ReviewID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertAlbumRating = `-- name: UpsertAlbumRating :one

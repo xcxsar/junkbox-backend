@@ -98,6 +98,28 @@ type UserReviewsPage struct {
 	Reviews    []Review  `json:"reviews"`
 }
 
+// UserRating es una calificación del historial de un usuario (PROF-02).
+// ReviewID es su reseña del mismo objetivo, si la escribió.
+type UserRating struct {
+	ID        uuid.UUID  `json:"id"`
+	Score     float64    `json:"score"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	ReviewID  *uuid.UUID `json:"review_id"`
+	Target    TargetRef  `json:"target"`
+}
+
+// UserRatingsPage es la respuesta de GET /users/{id}/ratings (PROF-02),
+// con el mismo formato que UserReviewsPage.
+type UserRatingsPage struct {
+	UserID     uuid.UUID    `json:"user_id"`
+	TargetType *string      `json:"target_type"`
+	Limit      int          `json:"limit"`
+	Total      int64        `json:"total"`
+	NextCursor *string      `json:"next_cursor"`
+	Ratings    []UserRating `json:"ratings"`
+}
+
 type SavedReviewsPage struct {
 	Limit      int      `json:"limit"`
 	NextCursor *string  `json:"next_cursor"`

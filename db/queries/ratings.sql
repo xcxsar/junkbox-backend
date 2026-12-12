@@ -69,3 +69,36 @@ SELECT score, count(*)::int AS votes
 FROM ratings
 WHERE artist_id = $1
 GROUP BY score;
+
+-- ListUserRatings: calificaciones de user_id (PROF-02), del último cambio
+-- de puntaje al más antiguo (idx_ratings_user_updated). target_type (song |
+-- album | artist) es opcional: NULL = todas. review_id es la reseña del
+-- mismo usuario sobre el mismo objetivo, si la hay (índices únicos de
+-- reviews).
+-- name: ListUserRatings :many
+SELECT
+    rt.id, rt.song_id, rt.album_id, rt.artist_id, rt.score, rt.created_at, rt.updated_at,
+    rv.id AS review_id
+FROM ratings rt
+LEFT JOIN reviews rv ON rv.user_id = rt.user_id
+    AND (rv.song_id = rt.song_id OR rv.album_id = rt.album_id OR rv.artist_id = rt.artist_id)
+WHERE rt.user_id = sqlc.arg(user_id)
+  AND (sqlc.narg(target_type)::text IS NULL
+       OR (sqlc.narg(target_type)::text = 'song' AND rt.song_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'album' AND rt.album_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'artist' AND rt.artist_id IS NOT NULL))
+  AND (
+    sqlc.narg(cursor_id)::uuid IS NULL
+    OR (rt.updated_at, rt.id) < (sqlc.narg(cursor_updated_at)::timestamptz, sqlc.narg(cursor_id)::uuid)
+  )
+ORDER BY rt.updated_at DESC, rt.id DESC
+LIMIT sqlc.arg(max_results)::int;
+
+-- CountUserRatings: total de ListUserRatings con el mismo filtro.
+-- name: CountUserRatings :one
+SELECT count(*) FROM ratings rt
+WHERE rt.user_id = sqlc.arg(user_id)
+  AND (sqlc.narg(target_type)::text IS NULL
+       OR (sqlc.narg(target_type)::text = 'song' AND rt.song_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'album' AND rt.album_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'artist' AND rt.artist_id IS NOT NULL));

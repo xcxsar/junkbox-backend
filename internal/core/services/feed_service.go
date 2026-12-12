@@ -194,29 +194,11 @@ func (s *FeedService) Saved(ctx context.Context, viewerID uuid.UUID, rawCursor s
 // y al filtro. Usuario inexistente → domain.ErrNotFound. limit = 0 usa
 // DefaultPageLimit.
 func (s *FeedService) UserReviews(ctx context.Context, viewerID uuid.UUID, user, targetType, rawCursor string, limit int) (*domain.UserReviewsPage, error) {
-	limit, err := pageLimit(limit)
+	q, err := s.userListQuery(ctx, "user-reviews", user, targetType, rawCursor, limit)
 	if err != nil {
 		return nil, err
 	}
-	filter := sql.NullString{String: targetType, Valid: targetType != ""}
-	switch targetType {
-	case "", domain.TargetSong, domain.TargetAlbum, domain.TargetArtist:
-	default:
-		return nil, domain.NewValidationError("target_type debe ser song, album o artist")
-	}
-	id, username, err := parseUserRef(user)
-	if err != nil {
-		return nil, err
-	}
-	userID, err := s.store.ResolveUserID(ctx, sqlc.ResolveUserIDParams{ID: id, Username: username})
-	if err != nil {
-		return nil, notFoundOr(err, "feed: resolver usuario")
-	}
-	scope := "user-reviews:" + userID.String() + ":" + targetType
-	cur, err := decodeCursor(rawCursor, scope)
-	if err != nil {
-		return nil, err
-	}
+	limit, userID, filter, scope, cur := q.limit, q.userID, q.filter, q.scope, q.cursor
 
 	arg := sqlc.ListUserReviewsParams{ViewerID: viewerID, UserID: userID, TargetType: filter, MaxResults: int32(limit + 1)}
 	arg.CursorID, arg.CursorCreatedAt = cur.args()
@@ -243,6 +225,95 @@ func (s *FeedService) UserReviews(ctx context.Context, viewerID uuid.UUID, user,
 	}
 	if out.Reviews, err = s.reviews(ctx, page); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// userListQuery son los parámetros validados de un listado por usuario
+// (PROF-01 y PROF-02).
+type userListQuery struct {
+	limit  int
+	userID uuid.UUID
+	filter sql.NullString
+	scope  string
+	cursor *keysetCursor
+}
+
+// userListQuery valida limit y target_type, resuelve el usuario (UUID o
+// username; domain.ErrNotFound si no existe) y decodifica el cursor, que va
+// ligado a kind, al usuario y al filtro.
+func (s *FeedService) userListQuery(ctx context.Context, kind, user, targetType, rawCursor string, limit int) (*userListQuery, error) {
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
+	switch targetType {
+	case "", domain.TargetSong, domain.TargetAlbum, domain.TargetArtist:
+	default:
+		return nil, domain.NewValidationError("target_type debe ser song, album o artist")
+	}
+	id, username, err := parseUserRef(user)
+	if err != nil {
+		return nil, err
+	}
+	userID, err := s.store.ResolveUserID(ctx, sqlc.ResolveUserIDParams{ID: id, Username: username})
+	if err != nil {
+		return nil, notFoundOr(err, "feed: resolver usuario")
+	}
+	scope := kind + ":" + userID.String() + ":" + targetType
+	cur, err := decodeCursor(rawCursor, scope)
+	if err != nil {
+		return nil, err
+	}
+	return &userListQuery{
+		limit: limit, userID: userID, scope: scope, cursor: cur,
+		filter: sql.NullString{String: targetType, Valid: targetType != ""},
+	}, nil
+}
+
+// UserRatings devuelve una página del historial de calificaciones de un
+// usuario (UUID o username), del último cambio de puntaje al más antiguo
+// (PROF-02), con el resumen de cada objetivo y la reseña del usuario sobre
+// él si la hay. targetType y el cursor funcionan como en UserReviews.
+func (s *FeedService) UserRatings(ctx context.Context, user, targetType, rawCursor string, limit int) (*domain.UserRatingsPage, error) {
+	q, err := s.userListQuery(ctx, "user-ratings", user, targetType, rawCursor, limit)
+	if err != nil {
+		return nil, err
+	}
+	arg := sqlc.ListUserRatingsParams{UserID: q.userID, TargetType: q.filter, MaxResults: int32(q.limit + 1)}
+	arg.CursorID, arg.CursorUpdatedAt = q.cursor.args()
+	rows, err := s.store.ListUserRatings(ctx, arg)
+	if err != nil {
+		return nil, fmt.Errorf("feed: listar calificaciones del usuario: %w", err)
+	}
+	total, err := s.store.CountUserRatings(ctx, sqlc.CountUserRatingsParams{UserID: q.userID, TargetType: q.filter})
+	if err != nil {
+		return nil, fmt.Errorf("feed: contar calificaciones del usuario: %w", err)
+	}
+
+	out := &domain.UserRatingsPage{UserID: q.userID, Limit: q.limit, Total: total, Ratings: make([]domain.UserRating, 0, len(rows))}
+	if targetType != "" {
+		out.TargetType = &targetType
+	}
+	if len(rows) > q.limit {
+		rows = rows[:q.limit]
+		last := rows[q.limit-1]
+		out.NextCursor = keysetCursor{Scope: q.scope, CreatedAt: last.UpdatedAt, ID: last.ID}.encode()
+	}
+	targets := make([]domain.Target, len(rows))
+	for i, r := range rows {
+		targets[i] = targetFromColumns(r.SongID, r.AlbumID, r.ArtistID)
+		out.Ratings = append(out.Ratings, domain.UserRating{
+			ID: r.ID, Score: r.Score, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ReviewID: r.ReviewID,
+			Target: targetRefFromColumns(r.SongID, r.AlbumID, r.ArtistID),
+		})
+	}
+	summaries, err := summarizeTargets(ctx, s.summaries, targets)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out.Ratings {
+		out.Ratings[i].Target.Summary = summaries[targets[i]]
 	}
 	return out, nil
 }

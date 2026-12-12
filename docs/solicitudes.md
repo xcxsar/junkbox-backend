@@ -1538,6 +1538,82 @@ Formato completo en el README (endpoint 25.1).
 
 ---
 
+### PROF-02 · Listar las calificaciones de un usuario
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+`GET /api/v1/users/{id}/ratings?limit=&cursor=` (Bearer; UUID o username), de la más reciente a la más antigua. Debía responder `200 { user_id, limit, next_cursor, ratings: [{ id, score, created_at, updated_at, target: { type, id, summary } }] }` para llenar "Historial de Calificaciones". Errores: `400`, `401` y `404`.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Quién lo ve | Cualquiera con sesión (perfil público) | Solo el propio usuario; una preferencia de privacidad |
+| Orden | Último cambio de puntaje (`updated_at`): cambiar el puntaje sube la calificación | Primera vez (`created_at`), como en PROF-01 |
+| Repetir el mismo voto | Ya no cambia `updated_at`: el trigger solo salta si cambia `score` | Dejarlo (un clic repetido la subía al principio) |
+| Filtro y total | `target_type` opcional y `total`, igual que PROF-01 | Solo lo pedido |
+| Enlace a la reseña | `review_id` (o `null`) en cada calificación | Que el frontend lo cruce con `/users/{id}/reviews` |
+
+Además:
+
+- **Índice nuevo:** `(user_id, updated_at DESC, id DESC)`.
+- **Efecto en PREF-02:** repetir un voto ya no cuenta como actividad nueva para "Hecho para tus oídos" ni para las sugerencias.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 25.2).
+
+`GET /api/v1/users/{id}/ratings?target_type=&limit=&cursor=`
+
+```json
+{
+  "user_id": "…",
+  "target_type": null,
+  "limit": 20,
+  "total": 3,
+  "next_cursor": null,
+  "ratings": [
+    { "id": "…", "score": 3.5, "created_at": "…", "updated_at": "…", "review_id": "…",
+      "target": { "type": "album", "id": "…", "summary": { "…": "…" } } }
+  ]
+}
+```
+
+| Caso | Respuesta |
+|---|---|
+| Usuario existente | `200` (lista vacía si no calificó nada) |
+| `limit`, `cursor` (incluido uno de otro listado o filtro), `target_type` o `{id}` inválidos | `400` |
+| Sin token | `401` |
+| El usuario no existe | `404` |
+
+`POST /ratings`: repetir el mismo puntaje responde `200` como antes, pero ya no cambia `updated_at`.
+
+#### Impacto en el frontend
+
+1. "Historial de Calificaciones" pide `/users/{id}/ratings` con el id del perfil abierto y pagina con `next_cursor`. Puede mostrar `updated_at` como "calificado el…".
+2. Si `review_id` no es `null`, la tarjeta puede enlazar a la reseña.
+3. Opcional: sub-pestañas con `target_type`, como en "Mis Reseñas".
+4. Si un puntaje cambia mientras se pagina, esa calificación no aparece en las páginas siguientes hasta recargar.
+
+#### Pendiente / fuera de alcance
+
+- Las calificaciones sin reseña ahora son públicas en el perfil. Conviene mencionarlo en la Política de Privacidad.
+- No hay historial de puntajes anteriores: se muestra solo el puntaje vigente.
+
+#### Verificación
+
+- `go test ./...`: `TestUserRatings`, `TestUserRatingsHTTP` y la ruta en `TestRutasSocialesRequierenBearer`.
+- `make test-db`: `TestUserRatingsContraPostgres` (orden, mismo voto, cambio de puntaje, cursor, filtros, totales, `review_id`). `EXPLAIN` usa `idx_ratings_user_updated`. Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar):
+  1. Tres votos salieron en orden inverso, con `review_id` solo en el álbum reseñado y `summary` en todos.
+  2. Repetir el mismo puntaje no movió la calificación; cambiarlo la subió.
+  3. Filtro `album` → `total: 1`; inexistente → `404`; sin token → `401`.
+
+---
+
 ### SPOT-01 · Enlazar la cuenta de Spotify del usuario
 
 - **Estado:** Resuelta · **Fecha:** 2026-12-09

@@ -21,6 +21,10 @@ type FeedStore interface {
 	ResolveUserID(ctx context.Context, arg sqlc.ResolveUserIDParams) (uuid.UUID, error)
 	ListUserReviews(ctx context.Context, arg sqlc.ListUserReviewsParams) ([]sqlc.ListUserReviewsRow, error)
 	CountUserReviews(ctx context.Context, arg sqlc.CountUserReviewsParams) (int64, error)
+	// ListUserRatings y CountUserRatings sirven al historial de
+	// calificaciones de un usuario (PROF-02).
+	ListUserRatings(ctx context.Context, arg sqlc.ListUserRatingsParams) ([]sqlc.ListUserRatingsRow, error)
+	CountUserRatings(ctx context.Context, arg sqlc.CountUserRatingsParams) (int64, error)
 }
 
 // SocialStore son las queries de seguidores y Me gusta.

@@ -53,6 +53,8 @@ type Querier interface {
 	// CountUserCatalogSyncJobsSince cuenta las sincronizaciones manuales del
 	// usuario desde since y devuelve la más antigua (para Retry-After).
 	CountUserCatalogSyncJobsSince(ctx context.Context, arg CountUserCatalogSyncJobsSinceParams) (CountUserCatalogSyncJobsSinceRow, error)
+	// CountUserRatings: total de ListUserRatings con el mismo filtro.
+	CountUserRatings(ctx context.Context, arg CountUserRatingsParams) (int64, error)
 	// CountUserReviews: total de ListUserReviews con el mismo filtro.
 	CountUserReviews(ctx context.Context, arg CountUserReviewsParams) (int64, error)
 	// Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
@@ -289,6 +291,12 @@ type Querier interface {
 	// Las canciones importadas de Spotify no traen popularity (Development
 	// Mode): quedan después, por año y en orden del álbum.
 	ListTracksByArtist(ctx context.Context, arg ListTracksByArtistParams) ([]ListTracksByArtistRow, error)
+	// ListUserRatings: calificaciones de user_id (PROF-02), del último cambio
+	// de puntaje al más antiguo (idx_ratings_user_updated). target_type (song |
+	// album | artist) es opcional: NULL = todas. review_id es la reseña del
+	// mismo usuario sobre el mismo objetivo, si la hay (índices únicos de
+	// reviews).
+	ListUserRatings(ctx context.Context, arg ListUserRatingsParams) ([]ListUserRatingsRow, error)
 	// ListUserReviews: reseñas de user_id (PROF-01), de la publicada más
 	// recientemente a la más antigua (idx_reviews_user_created). target_type
 	// (song | album | artist) es opcional: NULL = todas.

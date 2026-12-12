@@ -115,6 +115,7 @@ func TestRutasSocialesRequierenBearer(t *testing.T) {
 		{http.MethodGet, "/api/v1/users/cesar_beltran/followers"},
 		{http.MethodGet, "/api/v1/users/cesar_beltran/following"},
 		{http.MethodGet, "/api/v1/users/cesar_beltran/reviews"},
+		{http.MethodGet, "/api/v1/users/cesar_beltran/ratings"},
 		{http.MethodPost, "/api/v1/reviews/" + id + "/like"},
 		{http.MethodDelete, "/api/v1/reviews/" + id + "/like"},
 		{http.MethodPost, "/api/v1/reviews/" + id + "/save"},

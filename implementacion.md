@@ -3918,3 +3918,41 @@ WebP no se codifica: en Go puro solo se puede leer, y la imagen se compila con `
   - `limit=1` dio `total: 2` y un cursor, y la segunda página trajo la más antigua.
   - `target_type=album` dio una lista vacía con `total: 0`.
   - El cursor con otro filtro dio `400`, un usuario inexistente `404` y sin token `401`.
+
+## 29. PROF-02: Historial de Calificaciones de un Usuario
+
+`GET /users/{id}/ratings` lista las calificaciones de un usuario, del último cambio de puntaje al más antiguo, para "Historial de Calificaciones". Contrato en el README (endpoint 25.2) y decisiones en [`docs/solicitudes.md` (PROF-02)](docs/solicitudes.md).
+
+**Migración (`20261212000027_ratings_history.sql`):**
+- **Índice:** `idx_ratings_user_updated (user_id, updated_at DESC, id DESC)`.
+- **Trigger:** `trigger_ratings_updated_at` pasa a tener `WHEN (OLD.score IS DISTINCT FROM NEW.score)`. El upsert de `POST /ratings` hace `DO UPDATE` aunque el puntaje sea el mismo, así que antes repetir un voto cambiaba `updated_at`. Ahora `updated_at` significa "cambió el puntaje". El upsert sigue devolviendo la fila (`200`).
+- **Efecto en PREF-02:** `GetRecommendationSeed.activity_at` y `GetSuggestionRefresh.new_likes` comparan `updated_at`, así que repetir un voto ya no cuenta como actividad nueva.
+- La migración de bajada restaura el trigger anterior.
+
+**Queries (`ratings.sql`):**
+- `ListUserRatings`:
+  - keyset sobre `(updated_at, id)`;
+  - `target_type` opcional, como en PROF-01;
+  - `review_id` sale de un `LEFT JOIN reviews` del mismo usuario y objetivo (índices únicos parciales de `reviews`).
+- `CountUserRatings` aplica el mismo filtro.
+
+**Servicio (`FeedService.UserRatings`):**
+- Comparte con `UserReviews` el helper `userListQuery`, que valida `limit` y `target_type`, resuelve el usuario con `ResolveUserID` (`404`) y decodifica el cursor ligado a `kind:usuario:filtro`. Por eso un cursor de reseñas no sirve para calificaciones.
+- Adjunta `target.summary` con `summarizeTargets`.
+- El cursor guarda `updated_at` en el campo de fecha de `keysetCursor`.
+- No depende de quién pide: no hay campos del usuario que pide y cualquiera con sesión lo ve.
+
+**Respuesta:** `UserRatingsPage { user_id, target_type, limit, total, next_cursor, ratings: [UserRating] }`. Cada `UserRating` lleva `id`, `score`, `created_at`, `updated_at`, `review_id` y `target`.
+
+**Verificación:**
+- **Unitarias:** `TestUserRatings` (paginación, cursor sobre `updated_at`, filtro, cursores de otro filtro o del listado de reseñas, `404`, `400`, lista vacía), `TestUserRatingsHTTP` y la ruta en `TestRutasSocialesRequierenBearer`.
+- **Contra PostgreSQL:** `TestUserRatingsContraPostgres` cubre:
+  - el orden por último voto;
+  - que el mismo puntaje no cambie `updated_at` ni el orden, y que cambiarlo sí suba la calificación;
+  - el cursor, los filtros y los totales;
+  - `review_id`, sin contar la reseña ajena.
+  `EXPLAIN` confirma que usa `idx_ratings_user_updated`. Migración probada en ambos sentidos.
+- **Prueba manual:**
+  - Tres votos aparecieron en orden inverso, con `review_id` solo en el álbum reseñado y `summary` en todos.
+  - Repetir 4 en una canción no la movió; cambiarla a 2 la subió.
+  - `target_type=album` dio `total: 1`; un usuario inexistente dio `404` y sin token `401`.

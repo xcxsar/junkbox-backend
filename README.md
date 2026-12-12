@@ -384,6 +384,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/users/{id}/followers` | Bearer | Seguidores de un usuario, con cursor |
 | `GET` | `/api/v1/users/{id}/following` | Bearer | Usuarios que sigue, con cursor |
 | `GET` | `/api/v1/users/{id}/reviews` | Bearer | Reseñas del usuario, de la más reciente a la más antigua, con cursor y filtro por tipo |
+| `GET` | `/api/v1/users/{id}/ratings` | Bearer | Historial de calificaciones del usuario, del último voto al más antiguo, con cursor y filtro por tipo |
 | `POST` | `/api/v1/reviews/{id}/like` | Bearer | Dar Me gusta a una reseña |
 | `DELETE` | `/api/v1/reviews/{id}/like` | Bearer | Quitar el Me gusta |
 | `POST` | `/api/v1/reviews/{id}/save` | Bearer | Guardar una reseña (privado) |
@@ -967,7 +968,7 @@ curl -i -X GET "http://localhost:8080/api/v1/music/albums/2lIZef49vdWi0LMePaA4Sp
 ---
 
 #### 15. Asignar o Editar Calificación (`POST /api/v1/ratings`)
-Asigna o reemplaza el voto del usuario sobre una canción, un álbum o un artista. Cada usuario tiene un solo voto por objetivo: votar de nuevo reemplaza el puntaje (`UPSERT`). Un trigger de PostgreSQL actualiza `ratings.count` y `ratings.average` del objetivo en la misma transacción.
+Asigna o reemplaza el voto del usuario sobre una canción, un álbum o un artista. Cada usuario tiene un solo voto por objetivo: votar de nuevo reemplaza el puntaje (`UPSERT`). `updated_at` es cuándo cambió el puntaje: repetir el mismo voto responde `200` y no lo cambia (PROF-02). Un trigger de PostgreSQL actualiza `ratings.count` y `ratings.average` del objetivo en la misma transacción.
 
 **Cuerpo de la petición (JSON):**
 - `target_type` (string, obligatorio): `"song"`, `"album"` o `"artist"`.
@@ -1414,6 +1415,42 @@ curl -s "http://localhost:8080/api/v1/users/cesar_beltran/reviews?limit=20" \
 - `400`: `limit`, `cursor` o `target_type` inválidos, o un `{id}` que no es un UUID ni un username válido.
 - `401`: sin token.
 - `404`: el usuario no existe.
+
+#### 25.2. Historial de Calificaciones (`GET /api/v1/users/{id}/ratings?target_type=&limit=&cursor=`)
+Calificaciones del usuario (UUID o username), del último cambio de puntaje al más antiguo (PROF-02). Cambiar el puntaje de un objetivo lo sube al principio; repetir el mismo puntaje no lo mueve. Las de cualquier usuario son visibles para cualquiera con sesión.
+
+Los parámetros, la paginación (`cursor` ligado al usuario y al filtro), `total` y los errores son los mismos que en el endpoint 25.1.
+
+```bash
+curl -s "http://localhost:8080/api/v1/users/cesar_beltran/ratings?target_type=album" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{
+  "user_id": "b1000000-0000-0000-0000-000000000001",
+  "target_type": "album",
+  "limit": 20,
+  "total": 1,
+  "next_cursor": null,
+  "ratings": [
+    {
+      "id": "6f1c…",
+      "score": 3.5,
+      "created_at": "2026-12-01T19:00:00Z",
+      "updated_at": "2026-12-10T02:14:00Z",
+      "review_id": "a41e…",
+      "target": { "type": "album", "id": "004b98c7-…", "summary": { "…": "…" } }
+    }
+  ]
+}
+```
+
+- `review_id`: la reseña del mismo usuario sobre ese objetivo (para enlazar a `GET /reviews/{id}`), o `null` si no la escribió.
+- `target.summary`: el mismo resumen que en las reseñas.
+
+Si el usuario cambia un puntaje mientras alguien recorre su historial, esa calificación pasa a la primera página y no aparece en las siguientes hasta recargar.
 
 ---
 

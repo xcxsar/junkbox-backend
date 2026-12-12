@@ -132,6 +132,26 @@ func (h *SocialHandler) UserReviews(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+// UserRatings: GET /api/v1/users/{id}/ratings?target_type=&cursor=&limit=
+// (PROF-02). {id} es el UUID o el username.
+func (h *SocialHandler) UserRatings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := middleware.ClaimsFromContext(r.Context()); !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := parseLimit(w, q.Get("limit"), services.MaxPageLimit)
+	if !ok {
+		return
+	}
+	page, err := h.feed.UserRatings(r.Context(), chi.URLParam(r, "id"), q.Get("target_type"), q.Get("cursor"), limit)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 // Like: POST /api/v1/reviews/{id}/like
 func (h *SocialHandler) Like(w http.ResponseWriter, r *http.Request) {
 	h.likeAction(w, r, true)

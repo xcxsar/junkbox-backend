@@ -41,6 +41,13 @@ func (s userReviewsStore) ListUserReviews(context.Context, sqlc.ListUserReviewsP
 func (userReviewsStore) CountUserReviews(context.Context, sqlc.CountUserReviewsParams) (int64, error) {
 	return 1, nil
 }
+func (userReviewsStore) ListUserRatings(context.Context, sqlc.ListUserRatingsParams) ([]sqlc.ListUserRatingsRow, error) {
+	album := uuid.New()
+	return []sqlc.ListUserRatingsRow{{ID: uuid.New(), Score: 4, CreatedAt: time.Now(), UpdatedAt: time.Now(), AlbumID: &album}}, nil
+}
+func (userReviewsStore) CountUserRatings(context.Context, sqlc.CountUserRatingsParams) (int64, error) {
+	return 1, nil
+}
 
 func getUserReviews(h http.Handler, path string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -86,6 +93,49 @@ func TestUserReviewsHTTP(t *testing.T) {
 	} {
 		if rec := getUserReviews(h, path); rec.Code != code {
 			t.Errorf("%s: %d, esperaba %d (%s)", path, rec.Code, code, rec.Body)
+		}
+	}
+}
+
+// PROF-02: GET /users/{id}/ratings.
+func TestUserRatingsHTTP(t *testing.T) {
+	author := uuid.New()
+	feed := services.NewFeedService(userReviewsStore{author: author}, nil, "")
+	h := NewRouter(RouterOptions{Auth: &AuthHandler{}, Social: NewSocialHandler(feed, nil, nil, nil), JWT: staticJWT{userID: uuid.New()}})
+
+	rec := getUserReviews(h, "/api/v1/users/autor/ratings?target_type=album")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		UserID     string           `json:"user_id"`
+		TargetType *string          `json:"target_type"`
+		Total      int              `json:"total"`
+		NextCursor *string          `json:"next_cursor"`
+		Ratings    []map[string]any `json:"ratings"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body.UserID != author.String() || body.TargetType == nil || body.Total != 1 || len(body.Ratings) != 1 {
+		t.Fatalf("respuesta: %s", rec.Body)
+	}
+	got := body.Ratings[0]
+	for _, k := range []string{"id", "score", "created_at", "updated_at", "review_id", "target"} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("falta %q: %s", k, rec.Body)
+		}
+	}
+	if got["score"] != float64(4) || got["review_id"] != nil || got["target"].(map[string]any)["type"] != "album" {
+		t.Errorf("calificación: %v", got)
+	}
+
+	for path, code := range map[string]int{
+		"/api/v1/users/nadie/ratings":               http.StatusNotFound,
+		"/api/v1/users/autor/ratings?limit=0":       http.StatusBadRequest,
+		"/api/v1/users/autor/ratings?cursor=xyz":    http.StatusBadRequest,
+		"/api/v1/users/autor/ratings?target_type=x": http.StatusBadRequest,
+	} {
+		if rec := getUserReviews(h, path); rec.Code != code {
+			t.Errorf("%s: %d, esperaba %d", path, rec.Code, code)
 		}
 	}
 }
