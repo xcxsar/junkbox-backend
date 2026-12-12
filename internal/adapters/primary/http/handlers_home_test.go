@@ -36,8 +36,28 @@ func (s popularOnlyStore) ListPopularTracks(_ context.Context, arg sqlc.ListPopu
 	}}, nil
 }
 
+func (popularOnlyStore) GetHomeSelection(context.Context, uuid.UUID) (sqlc.HomeSelection, error) {
+	return sqlc.HomeSelection{}, sql.ErrNoRows
+}
+
+func (popularOnlyStore) UpsertHomeSelection(context.Context, sqlc.UpsertHomeSelectionParams) error {
+	return nil
+}
+
+func (popularOnlyStore) ListHomeTracksByIDs(context.Context, sqlc.ListHomeTracksByIDsParams) ([]sqlc.ListHomeTracksByIDsRow, error) {
+	return nil, nil
+}
+
+func (popularOnlyStore) GetHomeSeed(context.Context, int32) (sqlc.GetHomeSeedRow, error) {
+	return sqlc.GetHomeSeedRow{}, sql.ErrNoRows
+}
+
+func (popularOnlyStore) GetUserPreferences(context.Context, uuid.UUID) (sqlc.UserPreference, error) {
+	return sqlc.UserPreference{}, sql.ErrNoRows
+}
+
 func newHomeRouter(userID uuid.UUID) http.Handler {
-	svc := services.NewRecommendationService(popularOnlyStore{userID: userID}, services.SearchEnrichment{})
+	svc := services.NewRecommendationService(popularOnlyStore{userID: userID}, services.SearchEnrichment{}, "")
 	return NewRouter(RouterOptions{Auth: &AuthHandler{}, Home: NewHomeHandler(svc), JWT: staticJWT{userID: userID}})
 }
 
@@ -59,7 +79,7 @@ func TestHomeRequiereBearer(t *testing.T) {
 
 func TestHomeValidaLimit(t *testing.T) {
 	h := newHomeRouter(uuid.New())
-	for _, q := range []string{"?limit=abc", "?limit=0", "?limit=51", "?limit=-1"} {
+	for _, q := range []string{"?limit=abc", "?limit=0", "?limit=51", "?limit=-1", "?tz=Mars/Base", "?tz=Local"} {
 		if rec := getHome(h, q, "valid"); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, esperaba 400 (%s)", q, rec.Code, rec.Body)
 		}
@@ -89,6 +109,17 @@ func TestHomeRespuesta(t *testing.T) {
 	s := body.Sections[0]
 	if s.ID != "made_for_you" || s.Title != "Hecho para tus oídos" || s.Strategy != "popular" || s.Seed != nil {
 		t.Fatalf("sección inesperada: %s", rec.Body)
+	}
+	// PREF-02: next_refresh_at siempre presente (sin preferencias = weekly).
+	var raw struct {
+		Sections []map[string]json.RawMessage `json:"sections"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &raw)
+	if next, ok := raw.Sections[0]["next_refresh_at"]; !ok || string(next) == "null" {
+		t.Fatalf("falta next_refresh_at: %s", rec.Body)
+	}
+	if rec := getHome(newHomeRouter(uuid.New()), "?tz=Europe/Madrid", "valid"); rec.Code != http.StatusOK {
+		t.Fatalf("tz válida: status %d (%s)", rec.Code, rec.Body)
 	}
 	// type y los campos de la canción van al mismo nivel.
 	if len(s.Items) != 1 || s.Items[0]["type"] != "track" || s.Items[0]["id"] != float64(42) || s.Items[0]["track_name"] != "Flowers" {

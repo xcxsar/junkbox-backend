@@ -1,7 +1,8 @@
 package domain
 
-// Frecuencias de recomendaciones (PREF-01). Por ahora solo se guardan: nada
-// del sistema las consulta todavía.
+// Frecuencias de recomendaciones (PREF-01). Deciden cada cuánto se renuevan
+// "Hecho para tus oídos" y las sugerencias de usuarios (PREF-02, ver
+// services/refresh_schedule.go).
 const (
 	FrequencyWeekly     = "weekly"
 	FrequencyEvery3Days = "every_3_days"

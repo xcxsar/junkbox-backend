@@ -8,9 +8,61 @@ package sqlc
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
+
+const getHomeSeed = `-- name: GetHomeSeed :one
+SELECT id, track_id, track_name, artist_name, genre
+FROM song_metadata
+WHERE id = $1
+`
+
+type GetHomeSeedRow struct {
+	ID         int32          `json:"id"`
+	TrackID    sql.NullString `json:"track_id"`
+	TrackName  sql.NullString `json:"track_name"`
+	ArtistName sql.NullString `json:"artist_name"`
+	Genre      sql.NullString `json:"genre"`
+}
+
+// GetHomeSeed devuelve los datos de la semilla de una selección guardada.
+func (q *Queries) GetHomeSeed(ctx context.Context, id int32) (GetHomeSeedRow, error) {
+	row := q.db.QueryRowContext(ctx, getHomeSeed, id)
+	var i GetHomeSeedRow
+	err := row.Scan(
+		&i.ID,
+		&i.TrackID,
+		&i.TrackName,
+		&i.ArtistName,
+		&i.Genre,
+	)
+	return i, err
+}
+
+const getHomeSelection = `-- name: GetHomeSelection :one
+
+SELECT user_id, strategy, seed_id, track_ids, timezone, computed_at
+FROM home_selections
+WHERE user_id = $1
+`
+
+// --- Selección guardada (PREF-02) ---
+func (q *Queries) GetHomeSelection(ctx context.Context, userID uuid.UUID) (HomeSelection, error) {
+	row := q.db.QueryRowContext(ctx, getHomeSelection, userID)
+	var i HomeSelection
+	err := row.Scan(
+		&i.UserID,
+		&i.Strategy,
+		&i.SeedID,
+		pq.Array(&i.TrackIds),
+		&i.Timezone,
+		&i.ComputedAt,
+	)
+	return i, err
+}
 
 const getRecommendationSeed = `-- name: GetRecommendationSeed :one
 
@@ -22,7 +74,8 @@ WITH activity AS (
     WHERE v.user_id = $1 AND v.song_id IS NOT NULL
 )
 SELECT s.id, s.track_id, s.track_name, s.artist_name, s.genre,
-    s.embedding::text AS embedding
+    s.embedding::text AS embedding,
+    a.updated_at AS activity_at
 FROM activity a
 JOIN song_metadata s ON s.id = a.song_id
 WHERE s.embedding IS NOT NULL
@@ -37,6 +90,7 @@ type GetRecommendationSeedRow struct {
 	ArtistName sql.NullString `json:"artist_name"`
 	Genre      sql.NullString `json:"genre"`
 	Embedding  string         `json:"embedding"`
+	ActivityAt time.Time      `json:"activity_at"`
 }
 
 // Recomendaciones del feed de Inicio (HOME-01). Port de recommend_songs del
@@ -49,7 +103,9 @@ type GetRecommendationSeedRow struct {
 // en la otra.
 // GetRecommendationSeed devuelve la canción con embedding que el usuario
 // calificó o reseñó más recientemente (por updated_at: editar cuenta). Las
-// calificaciones y reseñas de álbumes o artistas no cuentan.
+// calificaciones y reseñas de álbumes o artistas no cuentan. activity_at es
+// cuándo la calificó o reseñó (PREF-02: una selección popular se renueva si
+// aparece una semilla posterior a ella).
 func (q *Queries) GetRecommendationSeed(ctx context.Context, userID uuid.UUID) (GetRecommendationSeedRow, error) {
 	row := q.db.QueryRowContext(ctx, getRecommendationSeed, userID)
 	var i GetRecommendationSeedRow
@@ -60,8 +116,108 @@ func (q *Queries) GetRecommendationSeed(ctx context.Context, userID uuid.UUID) (
 		&i.ArtistName,
 		&i.Genre,
 		&i.Embedding,
+		&i.ActivityAt,
 	)
 	return i, err
+}
+
+const listHomeTracksByIDs = `-- name: ListHomeTracksByIDs :many
+SELECT
+    s.id, s.track_id, s.track_name, s.artist_name, s.year, s.genre,
+    s.popularity, s.duration_ms, s.pending_embedding,
+    (s.embedding IS NOT NULL)::bool AS has_embedding,
+    al.title AS album_title,
+    al.image_url AS album_image_url,
+    ar.image_url AS artist_image_url,
+    ar.spotify_id AS artist_spotify_id,
+    (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
+    coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
+    s.album_id, s.link_attempts,
+    s.ratings_count, s.avg_rating
+FROM song_metadata s
+LEFT JOIN albums al ON al.id = s.album_id
+LEFT JOIN artists ar ON ar.id = s.artist_id
+WHERE s.id = ANY($1::int[])
+  AND NOT EXISTS (SELECT 1 FROM ratings r WHERE r.song_id = s.id AND r.user_id = $2)
+  AND NOT EXISTS (SELECT 1 FROM reviews v WHERE v.song_id = s.id AND v.user_id = $2)
+ORDER BY array_position($1::int[], s.id)
+LIMIT $3::int
+`
+
+type ListHomeTracksByIDsParams struct {
+	Ids        []int32   `json:"ids"`
+	UserID     uuid.UUID `json:"user_id"`
+	MaxResults int32     `json:"max_results"`
+}
+
+type ListHomeTracksByIDsRow struct {
+	ID                   int32          `json:"id"`
+	TrackID              sql.NullString `json:"track_id"`
+	TrackName            sql.NullString `json:"track_name"`
+	ArtistName           sql.NullString `json:"artist_name"`
+	Year                 sql.NullInt32  `json:"year"`
+	Genre                sql.NullString `json:"genre"`
+	Popularity           sql.NullInt32  `json:"popularity"`
+	DurationMs           sql.NullInt32  `json:"duration_ms"`
+	PendingEmbedding     bool           `json:"pending_embedding"`
+	HasEmbedding         bool           `json:"has_embedding"`
+	AlbumTitle           sql.NullString `json:"album_title"`
+	AlbumImageUrl        sql.NullString `json:"album_image_url"`
+	ArtistImageUrl       sql.NullString `json:"artist_image_url"`
+	ArtistSpotifyID      sql.NullString `json:"artist_spotify_id"`
+	ArtistEnriched       bool           `json:"artist_enriched"`
+	ArtistEnrichAttempts int32          `json:"artist_enrich_attempts"`
+	AlbumID              *uuid.UUID     `json:"album_id"`
+	LinkAttempts         int32          `json:"link_attempts"`
+	RatingsCount         int32          `json:"ratings_count"`
+	AvgRating            *float64       `json:"avg_rating"`
+}
+
+// ListHomeTracksByIDs rehidrata una selección guardada: las canciones de
+// ids en su orden, sin las que el usuario ya calificó o reseñó, hasta
+// max_results. Mismas columnas que ListPopularTracks.
+func (q *Queries) ListHomeTracksByIDs(ctx context.Context, arg ListHomeTracksByIDsParams) ([]ListHomeTracksByIDsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listHomeTracksByIDs, pq.Array(arg.Ids), arg.UserID, arg.MaxResults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHomeTracksByIDsRow
+	for rows.Next() {
+		var i ListHomeTracksByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TrackID,
+			&i.TrackName,
+			&i.ArtistName,
+			&i.Year,
+			&i.Genre,
+			&i.Popularity,
+			&i.DurationMs,
+			&i.PendingEmbedding,
+			&i.HasEmbedding,
+			&i.AlbumTitle,
+			&i.AlbumImageUrl,
+			&i.ArtistImageUrl,
+			&i.ArtistSpotifyID,
+			&i.ArtistEnriched,
+			&i.ArtistEnrichAttempts,
+			&i.AlbumID,
+			&i.LinkAttempts,
+			&i.RatingsCount,
+			&i.AvgRating,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPopularTracks = `-- name: ListPopularTracks :many
@@ -301,4 +457,36 @@ func (q *Queries) RecommendSimilarTracks(ctx context.Context, arg RecommendSimil
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertHomeSelection = `-- name: UpsertHomeSelection :exec
+INSERT INTO home_selections (user_id, strategy, seed_id, track_ids, timezone, computed_at)
+VALUES ($1, $2, $3, $4::int[], $5, $6)
+ON CONFLICT (user_id) DO UPDATE SET
+    strategy = EXCLUDED.strategy,
+    seed_id = EXCLUDED.seed_id,
+    track_ids = EXCLUDED.track_ids,
+    timezone = EXCLUDED.timezone,
+    computed_at = EXCLUDED.computed_at
+`
+
+type UpsertHomeSelectionParams struct {
+	UserID     uuid.UUID     `json:"user_id"`
+	Strategy   string        `json:"strategy"`
+	SeedID     sql.NullInt32 `json:"seed_id"`
+	TrackIds   []int32       `json:"track_ids"`
+	Timezone   string        `json:"timezone"`
+	ComputedAt time.Time     `json:"computed_at"`
+}
+
+func (q *Queries) UpsertHomeSelection(ctx context.Context, arg UpsertHomeSelectionParams) error {
+	_, err := q.db.ExecContext(ctx, upsertHomeSelection,
+		arg.UserID,
+		arg.Strategy,
+		arg.SeedID,
+		pq.Array(arg.TrackIds),
+		arg.Timezone,
+		arg.ComputedAt,
+	)
+	return err
 }

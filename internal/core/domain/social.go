@@ -129,13 +129,15 @@ const (
 	SuggestionPopular = "popular"
 )
 
-// SuggestionPage es la respuesta de GET /users/suggestions. ComputedAt es
-// cuándo se calcularon las sugerencias personalizadas (nil si el usuario
-// aún no tiene, p. ej. recién registrado).
+// SuggestionPage es la respuesta de GET /users/suggestions.
 type SuggestionPage struct {
-	Limit      int              `json:"limit"`
-	ComputedAt *time.Time       `json:"computed_at"`
-	Users      []UserSuggestion `json:"users"`
+	Limit int `json:"limit"`
+	// ComputedAt es cuándo se calcularon las sugerencias del usuario (nil si
+	// nunca se pudo); NextRefreshAt, cuándo se renovarán según su
+	// frecuencia (PREF-02; nil con never).
+	ComputedAt    *time.Time       `json:"computed_at"`
+	NextRefreshAt *time.Time       `json:"next_refresh_at"`
+	Users         []UserSuggestion `json:"users"`
 }
 
 // UserSuggestion es un usuario sugerido con el motivo.

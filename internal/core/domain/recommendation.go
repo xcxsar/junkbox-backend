@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 // Secciones del feed de Inicio (GET /home).
 const (
 	HomeSectionMadeForYou      = "made_for_you"
@@ -26,12 +28,15 @@ type HomeFeed struct {
 }
 
 // HomeSection es una fila del feed. Seed es nil con StrategyPopular.
+// NextRefreshAt es cuándo se renovará la selección según la frecuencia del
+// usuario (PREF-02); nil con never.
 type HomeSection struct {
-	ID       string              `json:"id"`
-	Title    string              `json:"title"`
-	Strategy string              `json:"strategy"`
-	Seed     *RecommendationSeed `json:"seed"`
-	Items    []HomeItem          `json:"items"`
+	ID            string              `json:"id"`
+	Title         string              `json:"title"`
+	Strategy      string              `json:"strategy"`
+	Seed          *RecommendationSeed `json:"seed"`
+	NextRefreshAt *time.Time          `json:"next_refresh_at"`
+	Items         []HomeItem          `json:"items"`
 }
 
 // RecommendationSeed es la canción en la que se basa una sección.

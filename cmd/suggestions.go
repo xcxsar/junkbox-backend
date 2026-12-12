@@ -20,9 +20,11 @@ var suggestionsCmd = &cobra.Command{
 
 var suggestionsRefreshCmd = &cobra.Command{
 	Use:   "refresh",
-	Short: "Recalcula los perfiles acústicos y las sugerencias de todos los usuarios",
+	Short: "Recalcula los perfiles acústicos de todos los usuarios",
 	Long: `Recalcula ahora lo mismo que el worker de sugerencias del servidor
-(que lo hace al arrancar y cada SUGGESTIONS_REFRESH_INTERVAL).`,
+(que lo hace al arrancar y cada SUGGESTIONS_REFRESH_INTERVAL): los perfiles
+acústicos de todos los usuarios. Las sugerencias de cada usuario se
+recalculan al pedirlas, según su frecuencia de recomendaciones (PREF-02).`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		cfg, err := config.Load(configFile)
 		if err != nil {
@@ -38,13 +40,13 @@ var suggestionsRefreshCmd = &cobra.Command{
 		}
 		defer db.Close()
 
-		svc := services.NewSuggestionService(sqlc.New(db), postgres.NewSuggestionRefresher(db))
+		svc := services.NewSuggestionService(sqlc.New(db), postgres.NewSuggestionRefresher(db), cfg.FeedDefaultTimezone)
 		start := time.Now()
-		profiles, suggestions, err := svc.Refresh(ctx)
+		profiles, err := svc.Refresh(ctx)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%d perfiles acústicos y %d sugerencias en %s\n", profiles, suggestions, time.Since(start).Round(time.Millisecond))
+		fmt.Printf("%d perfiles acústicos en %s\n", profiles, time.Since(start).Round(time.Millisecond))
 		return nil
 	},
 }

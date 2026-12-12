@@ -103,6 +103,6 @@ test-db:
 run-server:
 	@go run . server --config .env
 
-# Recalcula ahora las sugerencias de usuarios (el servidor lo hace cada SUGGESTIONS_REFRESH_INTERVAL).
+# Recalcula ahora los perfiles acústicos de las sugerencias (el servidor lo hace cada SUGGESTIONS_REFRESH_INTERVAL).
 suggestions-refresh:
 	@go run . suggestions refresh --config .env

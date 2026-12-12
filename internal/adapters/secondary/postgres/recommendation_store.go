@@ -54,3 +54,28 @@ func (s *RecommendationStore) RecommendSimilarTracks(ctx context.Context, arg sq
 func (s *RecommendationStore) ListPopularTracks(ctx context.Context, arg sqlc.ListPopularTracksParams) ([]sqlc.ListPopularTracksRow, error) {
 	return s.q.ListPopularTracks(ctx, arg)
 }
+
+// GetHomeSelection devuelve la selección guardada del usuario (PREF-02).
+func (s *RecommendationStore) GetHomeSelection(ctx context.Context, userID uuid.UUID) (sqlc.HomeSelection, error) {
+	return s.q.GetHomeSelection(ctx, userID)
+}
+
+// UpsertHomeSelection guarda la selección recién calculada.
+func (s *RecommendationStore) UpsertHomeSelection(ctx context.Context, arg sqlc.UpsertHomeSelectionParams) error {
+	return s.q.UpsertHomeSelection(ctx, arg)
+}
+
+// ListHomeTracksByIDs rehidrata las canciones de una selección guardada.
+func (s *RecommendationStore) ListHomeTracksByIDs(ctx context.Context, arg sqlc.ListHomeTracksByIDsParams) ([]sqlc.ListHomeTracksByIDsRow, error) {
+	return s.q.ListHomeTracksByIDs(ctx, arg)
+}
+
+// GetHomeSeed devuelve la canción semilla de una selección guardada.
+func (s *RecommendationStore) GetHomeSeed(ctx context.Context, id int32) (sqlc.GetHomeSeedRow, error) {
+	return s.q.GetHomeSeed(ctx, id)
+}
+
+// GetUserPreferences lee la frecuencia de recomendaciones (PREF-01).
+func (s *RecommendationStore) GetUserPreferences(ctx context.Context, userID uuid.UUID) (sqlc.UserPreference, error) {
+	return s.q.GetUserPreferences(ctx, userID)
+}

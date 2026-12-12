@@ -22,6 +22,66 @@ type fakeRecommendationStore struct {
 	similarCalls []sqlc.RecommendSimilarTracksParams
 	popular      []sqlc.ListPopularTracksRow
 	popularCalls []sqlc.ListPopularTracksParams
+
+	// PREF-02: selección guardada, catálogo para rehidratarla, canciones
+	// que el usuario ya calificó y frecuencia ("" = sin preferencias).
+	selection *sqlc.HomeSelection
+	upserts   []sqlc.UpsertHomeSelectionParams
+	catalog   map[int32]sqlc.ListPopularTracksRow
+	rated     map[int32]bool
+	frequency string
+}
+
+// remember guarda las filas devueltas para poder rehidratarlas después.
+func (f *fakeRecommendationStore) remember(rows []sqlc.ListPopularTracksRow) {
+	if f.catalog == nil {
+		f.catalog = map[int32]sqlc.ListPopularTracksRow{}
+	}
+	for _, r := range rows {
+		f.catalog[r.ID] = r
+	}
+}
+
+func (f *fakeRecommendationStore) GetHomeSelection(context.Context, uuid.UUID) (sqlc.HomeSelection, error) {
+	if f.selection == nil {
+		return sqlc.HomeSelection{}, sql.ErrNoRows
+	}
+	return *f.selection, nil
+}
+
+func (f *fakeRecommendationStore) UpsertHomeSelection(_ context.Context, arg sqlc.UpsertHomeSelectionParams) error {
+	f.upserts = append(f.upserts, arg)
+	f.selection = &sqlc.HomeSelection{UserID: arg.UserID, Strategy: arg.Strategy, SeedID: arg.SeedID, TrackIds: arg.TrackIds, Timezone: arg.Timezone, ComputedAt: arg.ComputedAt}
+	return nil
+}
+
+func (f *fakeRecommendationStore) ListHomeTracksByIDs(_ context.Context, arg sqlc.ListHomeTracksByIDsParams) ([]sqlc.ListHomeTracksByIDsRow, error) {
+	var out []sqlc.ListHomeTracksByIDsRow
+	for _, id := range arg.Ids {
+		r, ok := f.catalog[id]
+		if !ok || f.rated[id] {
+			continue
+		}
+		if len(out) == int(arg.MaxResults) {
+			break
+		}
+		out = append(out, sqlc.ListHomeTracksByIDsRow(r))
+	}
+	return out, nil
+}
+
+func (f *fakeRecommendationStore) GetHomeSeed(_ context.Context, id int32) (sqlc.GetHomeSeedRow, error) {
+	if f.seed != nil && f.seed.ID == id {
+		return sqlc.GetHomeSeedRow{ID: id, TrackID: f.seed.TrackID, TrackName: f.seed.TrackName, ArtistName: f.seed.ArtistName, Genre: f.seed.Genre}, nil
+	}
+	return sqlc.GetHomeSeedRow{}, sql.ErrNoRows
+}
+
+func (f *fakeRecommendationStore) GetUserPreferences(context.Context, uuid.UUID) (sqlc.UserPreference, error) {
+	if f.frequency == "" {
+		return sqlc.UserPreference{}, sql.ErrNoRows
+	}
+	return sqlc.UserPreference{RecommendationFrequency: f.frequency}, nil
 }
 
 func (f *fakeRecommendationStore) GetRecommendationSeed(_ context.Context, _ uuid.UUID) (sqlc.GetRecommendationSeedRow, error) {
@@ -39,11 +99,16 @@ func (f *fakeRecommendationStore) RecommendSimilarTracks(_ context.Context, arg 
 	if f.similar == nil {
 		return nil, nil
 	}
-	return f.similar(arg), nil
+	rows := f.similar(arg)
+	for _, r := range rows {
+		f.remember([]sqlc.ListPopularTracksRow{sqlc.ListPopularTracksRow(r)})
+	}
+	return rows, nil
 }
 
 func (f *fakeRecommendationStore) ListPopularTracks(_ context.Context, arg sqlc.ListPopularTracksParams) ([]sqlc.ListPopularTracksRow, error) {
 	f.popularCalls = append(f.popularCalls, arg)
+	f.remember(f.popular)
 	return f.popular, nil
 }
 
@@ -78,7 +143,7 @@ func TestHomeConGeneroFiltraPorGenero(t *testing.T) {
 		},
 	}
 	userID := uuid.New()
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), userID, 0)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), userID, 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
@@ -87,7 +152,7 @@ func TestHomeConGeneroFiltraPorGenero(t *testing.T) {
 		t.Fatalf("esperaba una consulta de similares, hubo %d", len(store.similarCalls))
 	}
 	arg := store.similarCalls[0]
-	if !arg.Genre.Valid || arg.Genre.String != "rock" || arg.SeedID != 10 || arg.UserID != userID || arg.MaxResults != DefaultHomeLimit {
+	if !arg.Genre.Valid || arg.Genre.String != "rock" || arg.SeedID != 10 || arg.UserID != userID || arg.MaxResults != homeSelectionSize {
 		t.Fatalf("parámetros inesperados: %+v", arg)
 	}
 	if arg.SeedTrackName != "Yellow" || arg.SeedArtistName != "Coldplay" || arg.Embedding != seedRow("").Embedding {
@@ -119,12 +184,12 @@ func TestHomeSinGeneroUsaLaFuncionSinGenero(t *testing.T) {
 			return []sqlc.RecommendSimilarTracksRow{similarRow(1, "pop")}
 		},
 	}
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), uuid.New(), 5)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), uuid.New(), 5, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
-	if len(store.similarCalls) != 1 || store.similarCalls[0].Genre.Valid || store.similarCalls[0].MaxResults != 5 {
-		t.Fatalf("esperaba una consulta sin género con limit 5: %+v", store.similarCalls)
+	if len(store.similarCalls) != 1 || store.similarCalls[0].Genre.Valid || store.similarCalls[0].MaxResults != homeSelectionSize {
+		t.Fatalf("esperaba una consulta sin género por la selección completa: %+v", store.similarCalls)
 	}
 	if s := feed.Sections[0]; s.Strategy != domain.StrategySimilarToLast || s.Seed == nil || s.Seed.Genre != nil {
 		t.Fatalf("sección inesperada: %+v", s)
@@ -141,7 +206,7 @@ func TestHomeGeneroSinResultadosReintentaSinGenero(t *testing.T) {
 			return []sqlc.RecommendSimilarTracksRow{similarRow(1, "pop")}
 		},
 	}
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), uuid.New(), 0)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), uuid.New(), 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
@@ -158,14 +223,14 @@ func TestHomeSinSemillaUsaPopulares(t *testing.T) {
 		popular: []sqlc.ListPopularTracksRow{sqlc.ListPopularTracksRow(similarRow(7, "pop"))},
 	}
 	userID := uuid.New()
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), userID, 0)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), userID, 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
 	if len(store.similarCalls) != 0 {
 		t.Fatal("sin semilla no debía consultar similares")
 	}
-	if len(store.popularCalls) != 1 || store.popularCalls[0].UserID != userID || store.popularCalls[0].MaxResults != DefaultHomeLimit {
+	if len(store.popularCalls) != 1 || store.popularCalls[0].UserID != userID || store.popularCalls[0].MaxResults != homeSelectionSize {
 		t.Fatalf("consulta de populares inesperada: %+v", store.popularCalls)
 	}
 	s := feed.Sections[0]
@@ -176,7 +241,7 @@ func TestHomeSinSemillaUsaPopulares(t *testing.T) {
 
 func TestHomeSimilaresVaciosUsaPopulares(t *testing.T) {
 	store := &fakeRecommendationStore{seed: seedRow("rock")}
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), uuid.New(), 0)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), uuid.New(), 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
@@ -191,15 +256,15 @@ func TestHomeSimilaresVaciosUsaPopulares(t *testing.T) {
 
 func TestHomeErrorDeBDSePropaga(t *testing.T) {
 	store := &fakeRecommendationStore{seedErr: errors.New("conexión perdida")}
-	if _, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), uuid.New(), 0); err == nil {
+	if _, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), uuid.New(), 0, ""); err == nil {
 		t.Fatal("esperaba error")
 	}
 }
 
 func TestHomeValidaLimit(t *testing.T) {
-	svc := NewRecommendationService(&fakeRecommendationStore{}, SearchEnrichment{})
+	svc := NewRecommendationService(&fakeRecommendationStore{}, SearchEnrichment{}, "")
 	for _, limit := range []int{-1, MaxHomeLimit + 1} {
-		_, err := svc.Home(context.Background(), uuid.New(), limit)
+		_, err := svc.Home(context.Background(), uuid.New(), limit, "")
 		var v *domain.ValidationError
 		if !errors.As(err, &v) {
 			t.Errorf("limit %d: esperaba ValidationError, obtuve %v", limit, err)
@@ -225,9 +290,9 @@ func TestHomeCompletaImagenesComoLaBusqueda(t *testing.T) {
 	svc := NewRecommendationService(store, SearchEnrichment{
 		Enricher: NewCatalogEnricher(f.metadata, f.store, f.importer, f.queue),
 		Fallback: f.fallback,
-	})
+	}, "")
 
-	feed, err := svc.Home(context.Background(), uuid.New(), 0)
+	feed, err := svc.Home(context.Background(), uuid.New(), 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}
@@ -246,7 +311,7 @@ func TestHomeTraeCalificaciones(t *testing.T) {
 	store := &fakeRecommendationStore{
 		popular: []sqlc.ListPopularTracksRow{sqlc.ListPopularTracksRow(rated), sqlc.ListPopularTracksRow(similarRow(8, "pop"))},
 	}
-	feed, err := NewRecommendationService(store, SearchEnrichment{}).Home(context.Background(), uuid.New(), 0)
+	feed, err := NewRecommendationService(store, SearchEnrichment{}, "").Home(context.Background(), uuid.New(), 0, "")
 	if err != nil {
 		t.Fatalf("Home: %v", err)
 	}

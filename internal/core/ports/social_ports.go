@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -50,15 +51,31 @@ type CommentRemover interface {
 }
 
 // SuggestionStore son las lecturas de las sugerencias de usuarios.
+// GetSuggestionRefresh devuelve sql.ErrNoRows si nunca se calcularon las
+// del usuario.
 type SuggestionStore interface {
 	ListSuggestionsForUser(ctx context.Context, arg sqlc.ListSuggestionsForUserParams) ([]sqlc.ListSuggestionsForUserRow, error)
 	ListPopularUsers(ctx context.Context, arg sqlc.ListPopularUsersParams) ([]sqlc.ListPopularUsersRow, error)
 	ListArtistsByIDs(ctx context.Context, ids []uuid.UUID) ([]sqlc.ListArtistsByIDsRow, error)
+	GetSuggestionRefresh(ctx context.Context, arg sqlc.GetSuggestionRefreshParams) (sqlc.GetSuggestionRefreshRow, error)
+	GetUserPreferences(ctx context.Context, userID uuid.UUID) (sqlc.UserPreference, error)
 }
 
-// SuggestionRefresher recalcula en una transacción los perfiles acústicos y
-// las sugerencias de todos los usuarios. Devuelve cuántos perfiles y
-// sugerencias quedaron.
+// UserSuggestionRefresh son los datos de un cálculo de sugerencias de un
+// usuario (PREF-02).
+type UserSuggestionRefresh struct {
+	UserID     uuid.UUID
+	Timezone   string
+	ComputedAt time.Time
+	MinScore   float64
+	MaxPerUser int32
+}
+
+// SuggestionRefresher recalcula las sugerencias (PREF-02):
+// RefreshTasteProfiles reconstruye los perfiles acústicos de todos (worker)
+// y devuelve cuántos quedaron; RefreshUserSuggestions recalcula el perfil y
+// las sugerencias de un usuario y devuelve cuántas sugerencias quedaron.
 type SuggestionRefresher interface {
-	RefreshSuggestions(ctx context.Context, minScore float64, maxPerUser int32) (profiles, suggestions int64, err error)
+	RefreshTasteProfiles(ctx context.Context, minScore float64) (int64, error)
+	RefreshUserSuggestions(ctx context.Context, arg UserSuggestionRefresh) (int64, error)
 }

@@ -1151,7 +1151,7 @@ Mientras tanto, el registro del frontend enviaba esa URL, y `Avatar` la usaba co
 
 ### PREF-01 · Frecuencia de recomendaciones
 
-- **Estado:** Resuelta (solo se guarda; todavía sin efecto) · **Fecha:** 2026-12-04
+- **Estado:** Resuelta · **Fecha:** 2026-12-04 *(Actualización: tiene efecto desde PREF-02.)*
 - **Responsable:** Backend y Producto
 
 #### Qué se pidió
@@ -1202,7 +1202,7 @@ Formato completo en el README (endpoints 34 y 35).
 
 #### Pendiente / fuera de alcance
 
-- Que la frecuencia tenga efecto. Habrá que decidir qué controla y qué significa "Nunca" (¿ocultar "Hecho para tus oídos"?).
+- Que la frecuencia tenga efecto. Habrá que decidir qué controla y qué significa "Nunca" (¿ocultar "Hecho para tus oídos"?). *(Actualización: resuelto en PREF-02. "Nunca" mantiene la última selección.)*
 - Otras preferencias: se añadirán como columnas de `user_preferences` y como campos del mismo objeto.
 
 #### Verificación
@@ -1213,6 +1213,100 @@ Formato completo en el README (endpoints 34 y 35).
   - `PATCH daily` y después `GET` → `daily`;
   - `monthly` → `400`;
   - el preflight `PATCH` desde el origen del frontend está permitido.
+
+---
+
+### PREF-02 · Que la frecuencia de recomendaciones tenga efecto
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-11
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+PREF-01 guardaba `recommendation_frequency` (`weekly`, `every_3_days`, `daily`, `never`), pero el backend no la usaba, así que la opción de Configuración no hacía nada. Se pidió que la frecuencia decidiera cada cuánto se renuevan para cada usuario "Hecho para tus oídos" (`GET /home`) y "Conecta por lo que suena" (`GET /users/suggestions`). Con `never` no se recalcula: se mantiene la última selección o, si nunca hubo una, se usa la estrategia `popular`. Como opcional, se pidió `next_refresh_at` (ISO o `null`) en `GET /home`.
+
+#### Decisión
+
+Hasta ahora `GET /home` calculaba en cada petición y no guardaba nada, y las sugerencias se recalculaban para todos cada hora. Para aplicar la frecuencia hubo que guardar la selección de cada usuario.
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Cuándo se recalcula `/home` | Al pedirlo, si venció o no hay selección | Worker por lotes (calcula también para quien no entra); ambos |
+| Qué se guarda | IDs de hasta 50 canciones, estrategia, semilla, zona y fecha; las canciones se rehidratan al leer | La respuesta completa en JSON (imágenes y calificaciones congeladas) |
+| Lo calificado entre renovaciones | Sale de la lista y se rellena con las siguientes de la selección | Dejarlo (recomendaría algo ya votado) |
+| Calendario | **Alineado:** `daily` cada medianoche, `weekly` cada lunes a las 00:00, `every_3_days` la medianoche de días fijos (ciclo de 3 días desde 1970-01-01, el mismo para todos) | Contar desde el último cálculo; la medianoche tras cumplirse N días |
+| Zona | `?tz=` (IANA) o `FEED_DEFAULT_TIMEZONE`; la zona se guarda con la selección y decide su fecha | Solo la de por defecto; guardarla en preferencias |
+| Populares y primera semilla | Una selección de populares se renueva en cuanto aparece una semilla posterior, aunque no haya vencido (también con `never`) | Esperar siempre a la fecha (con `never`, populares para siempre) |
+| Cambio de frecuencia | No invalida: la fecha se recalcula con la nueva desde `computed_at` | Renovar en la siguiente visita |
+| Sugerencias | Al pedirlas, por usuario y con la misma `tz`; el worker horario solo recalcula los perfiles acústicos | El worker renueva a los vencidos (no conoce la zona de cada uno) |
+| Qué sigue en vivo en sugerencias | Quitar a los que ya sigues y completar con populares | Congelar todo (alguien seguido seguiría apareciendo) |
+| `next_refresh_at` | En la sección `made_for_you` de `/home` **y** en la página de sugerencias | Solo en `/home`; en la raíz de `/home` |
+
+Además:
+
+- Si el último cálculo de sugerencias no dejó ninguna personalizada y el usuario califica algo con 3.5 o más, se recalcula sin esperar la fecha. Es lo mismo que con las populares de `/home`.
+- Si el usuario ya calificó las 50 canciones guardadas, se recalcula aunque no haya vencido, para no dejar la sección vacía.
+- `computed_at` de las sugerencias ahora dice cuándo se calcularon las de ese usuario, aunque no hayan dejado ninguna. Es `null` solo si nunca se pudieron calcular.
+- `make suggestions-refresh` (y el worker) recalculan solo los perfiles acústicos.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoints 23, 28, 34 y 35).
+
+`GET /api/v1/home?limit=&tz=`: la sección gana `next_refresh_at`.
+
+```json
+{
+  "sections": [
+    {
+      "id": "made_for_you",
+      "title": "Hecho para tus oídos",
+      "strategy": "similar_to_last",
+      "seed": { "id": 1083842, "...": "..." },
+      "next_refresh_at": "2026-12-14T00:00:00-07:00",
+      "items": [ "..." ]
+    }
+  ]
+}
+```
+
+`GET /api/v1/users/suggestions?limit=&tz=`: la página gana `next_refresh_at`, junto a `computed_at`.
+
+| Caso | `next_refresh_at` |
+|---|---|
+| `daily` | La próxima medianoche, en la zona en que se calculó |
+| `every_3_days` | La próxima medianoche del ciclo |
+| `weekly` o sin preferencias | El próximo lunes a las 00:00 |
+| `never` | `null` |
+
+- La renovación ocurre en la primera visita posterior a `next_refresh_at`. Mientras tanto, la respuesta es la misma, salvo lo que el usuario califica o reseña (sale de la lista) y lo que se calcula en vivo en las sugerencias.
+- `tz` inválida → `400`. Sin `tz` se usa `America/Mazatlan`.
+
+#### Impacto en el frontend
+
+Ninguno obligatorio. Recomendado:
+
+1. Enviar `tz` (la zona del navegador, `Intl.DateTimeFormat().resolvedOptions().timeZone`) en `GET /home` y `GET /users/suggestions`. Si no, la renovación será a medianoche de Mazatlán.
+2. Si llega `next_refresh_at`, mostrar "Se actualiza el …" bajo el título de la sección (convertido a la hora local). Con `null`, no mostrar nada o mostrar "No se actualiza".
+3. Quitar el aviso "Próximamente" de Configuración que pedía PREF-01.
+
+#### Pendiente / fuera de alcance
+
+- No hay correo ni notificación de recomendaciones nuevas.
+- Los perfiles acústicos de los demás usuarios se actualizan cada hora, así que una sugerencia "por gustos parecidos" puede usar un perfil de hasta 1 h de antigüedad.
+
+#### Verificación
+
+- `go test ./...`: `refresh_schedule_test.go` (cada frecuencia, zona, fin del DST, medianoche inexistente en Santiago), `recommendation_refresh_test.go` (selección guardada, lo calificado sale y se rellena, vencimiento con la zona guardada, cambio de frecuencia, `never`, populares con semilla nueva, todas calificadas, recálculo de sugerencias, lista vacía con gustos nuevos, error al recalcular, `tz` inválida) y el handler de `/home`.
+- `make test-db`: `TestHomeSelectionContraPostgres` y `TestUserSuggestionsContraPostgres` (incluye cálculos simultáneos del mismo usuario y del worker). Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar):
+  1. Primera visita: `popular`, `next_refresh_at` el lunes 2026-12-14 00:00 −07:00; la segunda visita devuelve lo mismo.
+  2. Tras calificar la canción `1083842`, se renueva a `similar_to_last` (tres canciones `emo`).
+  3. Al calificar la primera recomendada, sale y entra la siguiente, sin recalcular.
+  4. `PATCH daily`: misma selección, `next_refresh_at` a la medianoche siguiente.
+  5. Con `computed_at` un día atrás, se recalcula con la `tz` de la petición (`Europe/Madrid`).
+  6. `never` con `computed_at` un año atrás: no se recalcula y `next_refresh_at` es `null`.
+  7. Sugerencias: se calculan en la primera visita y no en la segunda; vencidas, se recalculan. `tz=Mars/Base` → `400` en ambos endpoints.
 
 ---
 

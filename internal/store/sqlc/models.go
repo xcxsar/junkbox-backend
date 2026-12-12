@@ -169,6 +169,15 @@ type Follow struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type HomeSelection struct {
+	UserID     uuid.UUID     `json:"user_id"`
+	Strategy   string        `json:"strategy"`
+	SeedID     sql.NullInt32 `json:"seed_id"`
+	TrackIds   []int32       `json:"track_ids"`
+	Timezone   string        `json:"timezone"`
+	ComputedAt time.Time     `json:"computed_at"`
+}
+
 type LoginAttempt struct {
 	ID         uuid.UUID    `json:"id"`
 	AccountKey string       `json:"account_key"`
@@ -362,6 +371,12 @@ type UserSuggestion struct {
 	CommonArtistIds []uuid.UUID     `json:"common_artist_ids"`
 	Similarity      sql.NullFloat64 `json:"similarity"`
 	ComputedAt      time.Time       `json:"computed_at"`
+}
+
+type UserSuggestionRefresh struct {
+	UserID     uuid.UUID `json:"user_id"`
+	Timezone   string    `json:"timezone"`
+	ComputedAt time.Time `json:"computed_at"`
 }
 
 type UserTasteProfile struct {

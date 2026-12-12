@@ -58,7 +58,7 @@ func (h *SocialHandler) Suggestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, err := h.suggestions.Suggestions(r.Context(), claims.UserID, limit)
+	page, err := h.suggestions.Suggestions(r.Context(), claims.UserID, limit, r.URL.Query().Get("tz"))
 	if err != nil {
 		writeServiceError(w, err)
 		return

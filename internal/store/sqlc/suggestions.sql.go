@@ -14,12 +14,23 @@ import (
 	"github.com/lib/pq"
 )
 
-const deleteSuggestions = `-- name: DeleteSuggestions :exec
-DELETE FROM user_suggestions
+const deleteSuggestionsForUser = `-- name: DeleteSuggestionsForUser :exec
+
+DELETE FROM user_suggestions WHERE user_id = $1
 `
 
-func (q *Queries) DeleteSuggestions(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteSuggestions)
+// --- Sugerencias de un usuario ---
+func (q *Queries) DeleteSuggestionsForUser(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deleteSuggestionsForUser, userID)
+	return err
+}
+
+const deleteTasteProfileForUser = `-- name: DeleteTasteProfileForUser :exec
+DELETE FROM user_taste_profiles WHERE user_id = $1
+`
+
+func (q *Queries) DeleteTasteProfileForUser(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, deleteTasteProfileForUser, userID)
 	return err
 }
 
@@ -29,18 +40,59 @@ const deleteTasteProfiles = `-- name: DeleteTasteProfiles :exec
 DELETE FROM user_taste_profiles
 `
 
-// Sugerencias de usuarios (HOME-05). El cálculo por lotes reconstruye las
-// dos tablas dentro de una transacción (postgres.SuggestionStore):
-// primero los perfiles acústicos y luego las sugerencias, que los usan.
-// "Le gusta" es una calificación >= min_score (3.5); las reseñas sin voto
-// no cuentan.
-// --- Cálculo por lotes ---
+// Sugerencias de usuarios (HOME-05). "Le gusta" es una calificación >=
+// min_score (3.5); las reseñas sin voto no cuentan.
+//
+// PREF-02: el worker recalcula cada hora los perfiles acústicos de todos
+// (postgres.SuggestionRefresher.RefreshTasteProfiles). Las sugerencias de
+// cada usuario se recalculan al pedirlas, cuando vencen según su frecuencia
+// (RefreshUserSuggestions), junto con su propio perfil.
+// --- Perfiles acústicos ---
 func (q *Queries) DeleteTasteProfiles(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, deleteTasteProfiles)
 	return err
 }
 
-const insertSuggestions = `-- name: InsertSuggestions :execrows
+const getSuggestionRefresh = `-- name: GetSuggestionRefresh :one
+SELECT
+    sr.timezone, sr.computed_at,
+    (SELECT count(*) FROM user_suggestions us WHERE us.user_id = sr.user_id)::int AS stored,
+    EXISTS (
+        SELECT 1 FROM ratings r
+        WHERE r.user_id = sr.user_id AND r.score >= $1 AND r.updated_at > sr.computed_at
+    )::bool AS new_likes
+FROM user_suggestion_refreshes sr
+WHERE sr.user_id = $2
+`
+
+type GetSuggestionRefreshParams struct {
+	MinScore float64   `json:"min_score"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+type GetSuggestionRefreshRow struct {
+	Timezone   string    `json:"timezone"`
+	ComputedAt time.Time `json:"computed_at"`
+	Stored     int32     `json:"stored"`
+	NewLikes   bool      `json:"new_likes"`
+}
+
+// GetSuggestionRefresh devuelve el último cálculo del usuario, cuántas
+// sugerencias dejó y si desde entonces calificó algo con >= min_score
+// (new_likes): una lista vacía se recalcula en cuanto hay gustos nuevos.
+func (q *Queries) GetSuggestionRefresh(ctx context.Context, arg GetSuggestionRefreshParams) (GetSuggestionRefreshRow, error) {
+	row := q.db.QueryRowContext(ctx, getSuggestionRefresh, arg.MinScore, arg.UserID)
+	var i GetSuggestionRefreshRow
+	err := row.Scan(
+		&i.Timezone,
+		&i.ComputedAt,
+		&i.Stored,
+		&i.NewLikes,
+	)
+	return i, err
+}
+
+const insertSuggestionsForUser = `-- name: InsertSuggestionsForUser :execrows
 WITH liked_artists AS (
     SELECT DISTINCT r.user_id, coalesce(r.artist_id, al.artist_id, s.artist_id) AS artist_id
     FROM ratings r
@@ -54,11 +106,13 @@ WITH liked_artists AS (
     FROM liked_artists a
     JOIN liked_artists b ON b.artist_id = a.artist_id AND b.user_id <> a.user_id
     JOIN artists ar ON ar.id = a.artist_id
+    WHERE a.user_id = $3::uuid
     GROUP BY a.user_id, b.user_id
 ), acoustic AS (
     SELECT p.user_id, q.user_id AS suggested_id, (1 - (p.embedding <=> q.embedding))::float8 AS similarity
     FROM user_taste_profiles p
     JOIN user_taste_profiles q ON q.user_id <> p.user_id
+    WHERE p.user_id = $3::uuid
 ), candidates AS (
     SELECT
         coalesce(c.user_id, si.user_id) AS user_id,
@@ -84,20 +138,21 @@ FROM ranked
 WHERE rank <= $1::int
 `
 
-type InsertSuggestionsParams struct {
-	MaxPerUser int32   `json:"max_per_user"`
-	MinScore   float64 `json:"min_score"`
+type InsertSuggestionsForUserParams struct {
+	MaxPerUser int32     `json:"max_per_user"`
+	MinScore   float64   `json:"min_score"`
+	UserID     uuid.UUID `json:"user_id"`
 }
 
-// InsertSuggestions arma, para cada usuario, hasta max_per_user
-// sugerencias: primero quienes comparten artistas que les gustan (más
-// artistas en común = más arriba; desempate por similitud acústica) y luego
-// quienes solo tienen un perfil acústico cercano. Un artista "le gusta" si
-// calificó con >= min_score al artista, a un álbum suyo o a una canción
-// suya. Compara todos los perfiles entre sí: con muchos usuarios habría que
+// InsertSuggestionsForUser arma hasta max_per_user sugerencias para
+// user_id: primero quienes comparten artistas que le gustan (más artistas
+// en común = más arriba; desempate por similitud acústica) y luego quienes
+// solo tienen un perfil acústico cercano. Un artista "le gusta" si calificó
+// con >= min_score al artista, a un álbum suyo o a una canción suya.
+// Compara su perfil con todos los demás: con muchos usuarios habría que
 // acotarlo con un índice vectorial.
-func (q *Queries) InsertSuggestions(ctx context.Context, arg InsertSuggestionsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertSuggestions, arg.MaxPerUser, arg.MinScore)
+func (q *Queries) InsertSuggestionsForUser(ctx context.Context, arg InsertSuggestionsForUserParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertSuggestionsForUser, arg.MaxPerUser, arg.MinScore, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -110,6 +165,7 @@ WITH items AS (
     FROM ratings r
     JOIN song_metadata s ON s.id = r.song_id
     WHERE r.score >= $1 AND s.embedding IS NOT NULL
+      AND ($2::uuid IS NULL OR r.user_id = $2::uuid)
     UNION ALL
     SELECT r.user_id, t.embedding, r.score::float8 AS weight
     FROM ratings r
@@ -119,6 +175,7 @@ WITH items AS (
         WHERE st.album_id = r.album_id AND st.embedding IS NOT NULL
     ) t
     WHERE r.album_id IS NOT NULL AND r.score >= $1 AND t.embedding IS NOT NULL
+      AND ($2::uuid IS NULL OR r.user_id = $2::uuid)
 ), counts AS (
     SELECT user_id, count(*)::int AS items FROM items GROUP BY user_id
 ), dims AS (
@@ -132,13 +189,24 @@ SELECT dims.user_id, array_agg(dims.x ORDER BY dims.ord)::real[]::vector, counts
 FROM dims
 JOIN counts ON counts.user_id = dims.user_id
 GROUP BY dims.user_id, counts.items
+ON CONFLICT (user_id) DO UPDATE SET
+    embedding = EXCLUDED.embedding,
+    items = EXCLUDED.items,
+    computed_at = NOW()
 `
+
+type InsertTasteProfilesParams struct {
+	MinScore float64    `json:"min_score"`
+	UserID   *uuid.UUID `json:"user_id"`
+}
 
 // InsertTasteProfiles promedia, dimensión por dimensión, los embeddings de
 // lo que le gusta a cada usuario, ponderados por la calificación. Un álbum
-// aporta el promedio de sus pistas como un solo elemento.
-func (q *Queries) InsertTasteProfiles(ctx context.Context, minScore float64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertTasteProfiles, minScore)
+// aporta el promedio de sus pistas como un solo elemento. Con user_id solo
+// calcula el de ese usuario. ON CONFLICT: el worker global y el cálculo de
+// un usuario pueden coincidir.
+func (q *Queries) InsertTasteProfiles(ctx context.Context, arg InsertTasteProfilesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertTasteProfiles, arg.MinScore, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -304,4 +372,26 @@ func (q *Queries) ListSuggestionsForUser(ctx context.Context, arg ListSuggestion
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertSuggestionRefresh = `-- name: UpsertSuggestionRefresh :exec
+INSERT INTO user_suggestion_refreshes (user_id, timezone, computed_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE SET
+    timezone = EXCLUDED.timezone,
+    computed_at = EXCLUDED.computed_at
+`
+
+type UpsertSuggestionRefreshParams struct {
+	UserID     uuid.UUID `json:"user_id"`
+	Timezone   string    `json:"timezone"`
+	ComputedAt time.Time `json:"computed_at"`
+}
+
+// UpsertSuggestionRefresh registra el cálculo. Va primero en la
+// transacción: bloquea la fila del usuario, así que dos cálculos
+// simultáneos del mismo usuario se hacen uno detrás del otro.
+func (q *Queries) UpsertSuggestionRefresh(ctx context.Context, arg UpsertSuggestionRefreshParams) error {
+	_, err := q.db.ExecContext(ctx, upsertSuggestionRefresh, arg.UserID, arg.Timezone, arg.ComputedAt)
+	return err
 }

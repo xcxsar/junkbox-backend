@@ -119,8 +119,8 @@ cp .env.template .env
 - `CORS_ALLOWED_ORIGINS` (opcional, por defecto `http://localhost:5173`): orígenes del frontend, separados por coma, que pueden llamar a la API desde el navegador. Cada uno debe ser `http(s)://host[:puerto]` exacto, sin `/` final ni comodines; cualquier otro origen se rechaza.
 - `TRUSTED_PROXIES` (opcional, por defecto vacía): proxies inversos o túneles de confianza, separados por coma, como CIDR (`10.0.0.0/8`) o IP sueltas (`127.0.0.1`). Solo de ellos se acepta `X-Forwarded-For` para saber la IP del cliente, que usa el límite de intentos de login (AUTH-07). Vacía, se usa siempre la IP de la conexión. **Si el backend está detrás de un proxy, hay que configurarla:** sin ella todas las peticiones llegan con la IP del proxy y el límite de 20 fallos por IP sería el mismo para todos los usuarios. El servidor lo avisa en el log la primera vez que llega un `X-Forwarded-For` sin proxies configurados.
 - `TERMS_VERSION` (opcional, por defecto `2026-11-12`, hasta 50 caracteres): versión vigente de los Términos de Servicio y la Política de Privacidad. Se guarda en `user_consents` en cada registro; hay que actualizarla al publicar documentos nuevos.
-- `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA con la que el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día cuando el cliente no envía `tz`.
-- `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan las sugerencias de usuarios (`GET /api/v1/users/suggestions`).
+- `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA que se usa cuando el cliente no envía `tz`. Con ella el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día, y `GET /api/v1/home` y `GET /api/v1/users/suggestions` calculan a qué medianoche se renuevan (PREF-02).
+- `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan los perfiles acústicos de todos los usuarios, que usan las sugerencias (`GET /api/v1/users/suggestions`). Las sugerencias de cada usuario se recalculan al pedirlas, según su frecuencia de recomendaciones (PREF-02).
 - `USERNAME_CHANGE_COOLDOWN` (opcional, por defecto `720h` = 30 días): tiempo mínimo entre dos cambios de username (`PATCH /api/v1/users/me`). `0` desactiva el límite. El primer cambio siempre se permite.
 - `FRONTEND_URL` (opcional, por defecto el primer origen de `CORS_ALLOWED_ORIGINS`): origen del frontend al que apuntan los enlaces de los correos (`/restablecer-contrasena#token=…` y `/verificar-correo#token=…`).
 - `PASSWORD_RESET_TTL` / `EMAIL_VERIFICATION_TTL` (opcionales, por defecto `30m` y `24h`): vigencia de los enlaces de recuperación y de verificación.
@@ -274,7 +274,7 @@ Para reconstruirlo en cualquier entorno limpio, sin copiar volúmenes Docker a m
   ```
   *(Ejecuta `go run . server --config .env`; por defecto escucha en `http://localhost:8080`)*.
 
-- **Recalcular las sugerencias de usuarios ahora** (el servidor lo hace al arrancar y cada `SUGGESTIONS_REFRESH_INTERVAL`, 1 h por defecto):
+- **Recalcular ahora los perfiles acústicos de las sugerencias de usuarios** (el servidor lo hace al arrancar y cada `SUGGESTIONS_REFRESH_INTERVAL`, 1 h por defecto; las sugerencias de cada usuario se recalculan al pedirlas):
   ```bash
   make suggestions-refresh
   ```
@@ -1231,11 +1231,26 @@ curl -i -X DELETE http://localhost:8080/api/v1/reviews/f5000000-0000-0000-0000-0
 #### 23. Feed de Inicio (`GET /api/v1/home`)
 Devuelve las secciones de la pantalla de Inicio. Por ahora hay una sola, "Hecho para tus oídos" (`made_for_you`), que usa la función `recommend_songs` de `../recommendation-engine`: canciones acústicamente parecidas (similitud coseno del embedding) a la **última canción que el usuario calificó o reseñó**, del mismo género si esa canción lo tiene en el catálogo. No incluye la semilla, sus duplicados ni lo que el usuario ya calificó o reseñó. Si el usuario no tiene semilla, responde las canciones más populares (`strategy: "popular"`, `seed: null`). Las imágenes que faltan se completan con Spotify antes de responder, igual que en la búsqueda.
 
+**Cuándo se renueva (PREF-02).** La selección se guarda por usuario y se renueva según su frecuencia de recomendaciones (endpoints 34 y 35), siempre a la medianoche de la zona `tz`:
+
+| Frecuencia | Se renueva |
+|---|---|
+| `daily` | cada medianoche |
+| `every_3_days` | la medianoche de días fijos, cada 3 días (el mismo ciclo para todos, contado desde 1970-01-01) |
+| `weekly` (por defecto) | cada lunes a las 00:00 |
+| `never` | nunca: se mantiene la última selección |
+
+- `next_refresh_at` dice cuándo (ISO 8601 con la zona en que se calculó la selección), o `null` con `never`. La renovación ocurre en la primera visita posterior a esa fecha. La primera selección puede durar menos que el intervalo: calculada el domingo con `weekly`, se renueva el lunes.
+- Entre renovaciones, lo que el usuario califica o reseña sale de la lista y se rellena con las siguientes canciones de la misma selección (se guardan 50). Si ya calificó todas, se recalcula.
+- Una selección de populares se renueva en cuanto el usuario califica o reseña su primera canción con embedding, sin esperar la fecha. Pasa también con `never`.
+- Cambiar la frecuencia no reinicia la selección: la próxima fecha se calcula con la frecuencia nueva a partir de cuándo se calculó.
+
 **Parámetros (query):**
 - `limit` (int, opcional): cantidad de elementos, de 1 a 50. Default 8.
+- `tz` (opcional): zona IANA del calendario de renovación, p. ej. `America/Mexico_City`. Default `FEED_DEFAULT_TIMEZONE` (`America/Mazatlan`). Solo cuenta al calcular una selección nueva. Una zona inválida responde `400`.
 
 ```bash
-curl -s "http://localhost:8080/api/v1/home?limit=8" \
+curl -s "http://localhost:8080/api/v1/home?limit=8&tz=America/Mazatlan" \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
@@ -1254,6 +1269,7 @@ curl -s "http://localhost:8080/api/v1/home?limit=8" \
         "artist_name": "Sleeping With Sirens",
         "genre": "emo"
       },
+      "next_refresh_at": "2026-12-14T00:00:00-07:00",
       "items": [
         {
           "type": "track",
@@ -1470,13 +1486,14 @@ El orden es:
 2. **Gustos parecidos** (`similar_taste`): usuarios cuyo perfil acústico (promedio de los embeddings de lo que calificaron con 3.5 o más) se parece al tuyo, sin artistas en común.
 3. **Populares** (`popular`): se completa hasta `limit` con los usuarios con más seguidores.
 
-Las dos primeras se calculan por lotes al arrancar el servidor y cada `SUGGESTIONS_REFRESH_INTERVAL` (1 h; `make suggestions-refresh` lo fuerza). `computed_at` dice cuándo; es `null` si aún no tienes sugerencias personalizadas, por ejemplo, porque todavía no calificaste nada con 3.5 o más. Seguir a alguien lo saca de la lista al instante, sin esperar al recálculo.
+Las dos primeras se guardan por usuario y se renuevan según su frecuencia de recomendaciones (PREF-02), con el mismo calendario que "Hecho para tus oídos" (endpoint 23). Se calculan en la primera visita posterior a `next_refresh_at` (`null` con `never`). `computed_at` dice cuándo se calcularon; es `null` solo si nunca se pudieron calcular. Si el último cálculo no dejó ninguna sugerencia personalizada, se recalcula en cuanto calificas algo con 3.5 o más, sin esperar la fecha (también con `never`). Los perfiles acústicos de los demás usuarios se actualizan cada `SUGGESTIONS_REFRESH_INTERVAL` (1 h; `make suggestions-refresh` lo fuerza). Seguir a alguien lo saca de la lista al instante, y los populares se calculan en cada petición.
 
 **Parámetros (query):**
 - `limit` (opcional): de 1 a 50, default 10.
+- `tz` (opcional): zona IANA del calendario de renovación, como en el endpoint 23. Una zona inválida responde `400`.
 
 ```bash
-curl -s "http://localhost:8080/api/v1/users/suggestions?limit=5" \
+curl -s "http://localhost:8080/api/v1/users/suggestions?limit=5&tz=America/Mazatlan" \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
@@ -1485,6 +1502,7 @@ curl -s "http://localhost:8080/api/v1/users/suggestions?limit=5" \
 {
   "limit": 5,
   "computed_at": "2026-11-17T05:26:49Z",
+  "next_refresh_at": "2026-11-23T00:00:00-07:00",
   "users": [
     {
       "id": "b2000000-0000-0000-0000-000000000002",
@@ -1679,7 +1697,7 @@ La respuesta tarda entre 0,5 y 1,5 s. Hay tres comparaciones o cálculos con bcr
 #### 34. Consultar Preferencias (`GET /api/v1/users/me/preferences`)
 Devuelve las preferencias del usuario autenticado. Si nunca las guardó, devuelve los valores por defecto.
 
-> **Todavía no tienen efecto.** La frecuencia se guarda y se devuelve, pero ni `GET /home` ni ninguna otra parte del backend la consulta (PREF-01). El frontend debería indicarlo en Configuración (p. ej. "Próximamente").
+La frecuencia decide cada cuánto se renuevan "Hecho para tus oídos" (endpoint 23) y las sugerencias de usuarios (endpoint 28) (PREF-02). Cambiarla no reinicia la selección actual: la próxima fecha se calcula con la nueva frecuencia desde el último cálculo.
 
 ```bash
 curl -s http://localhost:8080/api/v1/users/me/preferences \

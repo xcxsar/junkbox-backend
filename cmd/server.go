@@ -161,11 +161,11 @@ func runServer(cmd *cobra.Command) {
 	}
 	ratingSvc := services.NewRatingService(queries, musicSvc)
 	reviewSvc := services.NewReviewService(queries, musicSvc, musicSvc)
-	recommendationSvc := services.NewRecommendationService(postgres.NewRecommendationStore(db), enrich)
+	recommendationSvc := services.NewRecommendationService(postgres.NewRecommendationStore(db), enrich, cfg.FeedDefaultTimezone)
 	feedSvc := services.NewFeedService(queries, musicSvc, cfg.FeedDefaultTimezone)
 	socialSvc := services.NewSocialService(queries)
 	commentSvc := services.NewCommentService(queries, postgres.NewCommentRemover(db))
-	suggestionSvc := services.NewSuggestionService(queries, postgres.NewSuggestionRefresher(db))
+	suggestionSvc := services.NewSuggestionService(queries, postgres.NewSuggestionRefresher(db), cfg.FeedDefaultTimezone)
 	suggestionsDone := make(chan struct{})
 	go func() {
 		defer close(suggestionsDone)

@@ -2,8 +2,11 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,32 +26,62 @@ const (
 	// suggestionsPerUser es cuántas sugerencias se guardan por usuario; al
 	// leer se filtran las que ya sigue, así que se guardan de más.
 	suggestionsPerUser = 100
-	// DefaultSuggestionRefresh es cada cuánto recalcula el worker.
+	// DefaultSuggestionRefresh es cada cuánto recalcula el worker los
+	// perfiles acústicos.
 	DefaultSuggestionRefresh = time.Hour
 )
 
 // SuggestionService sugiere usuarios con gustos parecidos ("Conecta por lo
-// que suena", HOME-05). Las sugerencias personalizadas se precalculan por
-// lotes (Refresh); al leer se quitan los que ya sigues y se completa con
-// los usuarios más populares.
+// que suena", HOME-05). Las sugerencias personalizadas se guardan por
+// usuario y se renuevan según su frecuencia de recomendaciones (PREF-02),
+// al pedirlas; al leer se quitan los que ya sigues y se completa con los
+// usuarios más populares.
 type SuggestionService struct {
 	store     ports.SuggestionStore
 	refresher ports.SuggestionRefresher
+	defaultTZ string
+	now       func() time.Time
 }
 
-// NewSuggestionService crea el servicio.
-func NewSuggestionService(store ports.SuggestionStore, refresher ports.SuggestionRefresher) *SuggestionService {
-	return &SuggestionService{store: store, refresher: refresher}
+// NewSuggestionService crea el servicio. defaultTZ es la zona del
+// calendario de renovación si el cliente no envía tz (vacío usa
+// DefaultFeedTimezone).
+func NewSuggestionService(store ports.SuggestionStore, refresher ports.SuggestionRefresher, defaultTZ string) *SuggestionService {
+	if defaultTZ == "" {
+		defaultTZ = DefaultFeedTimezone
+	}
+	return &SuggestionService{store: store, refresher: refresher, defaultTZ: defaultTZ, now: time.Now}
 }
 
 // Suggestions devuelve hasta limit usuarios sugeridos para viewerID.
-// limit = 0 usa DefaultSuggestionLimit.
-func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID, limit int) (*domain.SuggestionPage, error) {
+// limit = 0 usa DefaultSuggestionLimit; tz es la zona IANA del calendario
+// de renovación (vacía usa la de por defecto).
+//
+// Recalcula las sugerencias del usuario si nunca se calcularon, si
+// vencieron según su frecuencia y la zona con que se calcularon, o si el
+// último cálculo no dejó ninguna y desde entonces calificó algo que le
+// gusta (también con never).
+func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID, limit int, tz string) (*domain.SuggestionPage, error) {
 	if limit == 0 {
 		limit = DefaultSuggestionLimit
 	}
 	if limit < 1 || limit > MaxSuggestionLimit {
 		return nil, domain.NewValidationError(fmt.Sprintf("limit debe estar entre 1 y %d", MaxSuggestionLimit))
+	}
+	if tz = strings.TrimSpace(tz); tz == "" {
+		tz = s.defaultTZ
+	}
+	loc, err := loadTimezone(tz)
+	if err != nil {
+		return nil, err
+	}
+	frequency, err := recommendationFrequency(ctx, s.store, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	computedAt, err := s.ensureFresh(ctx, viewerID, frequency, tz, loc)
+	if err != nil {
+		return nil, err
 	}
 
 	rows, err := s.store.ListSuggestionsForUser(ctx, sqlc.ListSuggestionsForUserParams{ViewerID: viewerID, MaxResults: int32(limit)})
@@ -61,11 +94,12 @@ func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID,
 	}
 
 	page := &domain.SuggestionPage{Limit: limit, Users: make([]domain.UserSuggestion, 0, limit)}
+	if computedAt != nil {
+		page.ComputedAt = &computedAt.at
+		page.NextRefreshAt = nextRefresh(frequency, computedAt.at, computedAt.loc)
+	}
 	exclude := make([]uuid.UUID, 0, len(rows))
 	for _, r := range rows {
-		if page.ComputedAt == nil {
-			page.ComputedAt = &r.ComputedAt
-		}
 		exclude = append(exclude, r.SuggestedID)
 		page.Users = append(page.Users, domain.UserSuggestion{
 			ReviewAuthor: domain.ReviewAuthor{ID: r.SuggestedID, Username: r.Username, DisplayName: r.DisplayName, AvatarURL: r.AvatarUrl},
@@ -88,10 +122,47 @@ func (s *SuggestionService) Suggestions(ctx context.Context, viewerID uuid.UUID,
 	return page, nil
 }
 
-// Refresh recalcula los perfiles acústicos y las sugerencias de todos los
-// usuarios.
-func (s *SuggestionService) Refresh(ctx context.Context) (profiles, suggestions int64, err error) {
-	return s.refresher.RefreshSuggestions(ctx, SuggestionMinScore, suggestionsPerUser)
+// suggestionsComputed es cuándo y en qué zona se calcularon las
+// sugerencias del usuario.
+type suggestionsComputed struct {
+	at  time.Time
+	loc *time.Location
+}
+
+// ensureFresh recalcula las sugerencias del usuario si hace falta y
+// devuelve cuándo se calcularon (nil si nunca se pudo). Si el cálculo
+// falla, se registra y se sirven las anteriores (o solo populares).
+func (s *SuggestionService) ensureFresh(ctx context.Context, userID uuid.UUID, frequency, tz string, loc *time.Location) (*suggestionsComputed, error) {
+	var last *suggestionsComputed
+	run, err := s.store.GetSuggestionRefresh(ctx, sqlc.GetSuggestionRefreshParams{UserID: userID, MinScore: SuggestionMinScore})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return nil, fmt.Errorf("sugerencias: leer último cálculo: %w", err)
+	default:
+		last = &suggestionsComputed{at: run.ComputedAt, loc: storedLocation(run.Timezone, loc)}
+		if !refreshDue(frequency, last.at, last.loc, s.now()) && (run.Stored > 0 || !run.NewLikes) {
+			return last, nil
+		}
+	}
+
+	now := s.now()
+	if _, err := s.refresher.RefreshUserSuggestions(ctx, ports.UserSuggestionRefresh{
+		UserID: userID, Timezone: tz, ComputedAt: now, MinScore: SuggestionMinScore, MaxPerUser: suggestionsPerUser,
+	}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Printf("sugerencias: recalcular las de %s: %v", userID, err)
+		return last, nil
+	}
+	return &suggestionsComputed{at: now, loc: loc}, nil
+}
+
+// Refresh recalcula los perfiles acústicos de todos los usuarios (worker y
+// subcomando). Las sugerencias de cada uno se recalculan al pedirlas.
+func (s *SuggestionService) Refresh(ctx context.Context) (profiles int64, err error) {
+	return s.refresher.RefreshTasteProfiles(ctx, SuggestionMinScore)
 }
 
 // artists carga los artistas en común de todas las filas en una consulta.
@@ -149,7 +220,8 @@ func commonArtistsText(artists []domain.SuggestionArtist, total int) string {
 	}
 }
 
-// SuggestionWorker recalcula las sugerencias al arrancar y cada interval.
+// SuggestionWorker recalcula los perfiles acústicos al arrancar y cada
+// interval.
 type SuggestionWorker struct {
 	svc      *SuggestionService
 	interval time.Duration
@@ -165,8 +237,8 @@ func NewSuggestionWorker(svc *SuggestionService, interval time.Duration) *Sugges
 }
 
 // Run recalcula hasta que ctx se cancela. Un error solo se registra: la
-// siguiente ronda lo vuelve a intentar y mientras tanto se sirven las
-// sugerencias anteriores.
+// siguiente ronda lo vuelve a intentar y mientras tanto se usan los
+// perfiles anteriores.
 func (w *SuggestionWorker) Run(ctx context.Context) {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -182,12 +254,12 @@ func (w *SuggestionWorker) Run(ctx context.Context) {
 
 func (w *SuggestionWorker) refresh(ctx context.Context) {
 	start := time.Now()
-	profiles, suggestions, err := w.svc.Refresh(ctx)
+	profiles, err := w.svc.Refresh(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("worker de sugerencias: %v", err)
 		}
 		return
 	}
-	log.Printf("worker de sugerencias: %d perfiles acústicos y %d sugerencias en %s", profiles, suggestions, time.Since(start).Round(time.Millisecond))
+	log.Printf("worker de sugerencias: %d perfiles acústicos en %s", profiles, time.Since(start).Round(time.Millisecond))
 }

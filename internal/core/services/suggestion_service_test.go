@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/xcxsar/junkbox-backend/internal/core/domain"
+	"github.com/xcxsar/junkbox-backend/internal/core/ports"
 	"github.com/xcxsar/junkbox-backend/internal/store/sqlc"
 )
 
@@ -20,6 +21,13 @@ type fakeSuggestions struct {
 	lastList    sqlc.ListSuggestionsForUserParams
 	lastPopular *sqlc.ListPopularUsersParams
 	refreshArgs []float64
+
+	// PREF-02: último cálculo del usuario, cálculos pedidos, frecuencia
+	// ("" = sin preferencias) y error forzado al recalcular.
+	run        *sqlc.GetSuggestionRefreshRow
+	userRuns   []ports.UserSuggestionRefresh
+	frequency  string
+	refreshErr error
 }
 
 func (f *fakeSuggestions) ListSuggestionsForUser(_ context.Context, arg sqlc.ListSuggestionsForUserParams) ([]sqlc.ListSuggestionsForUserRow, error) {
@@ -42,9 +50,32 @@ func (f *fakeSuggestions) ListArtistsByIDs(_ context.Context, ids []uuid.UUID) (
 	return out, nil
 }
 
-func (f *fakeSuggestions) RefreshSuggestions(_ context.Context, minScore float64, maxPerUser int32) (int64, int64, error) {
-	f.refreshArgs = append(f.refreshArgs, minScore, float64(maxPerUser))
-	return 3, 6, nil
+func (f *fakeSuggestions) RefreshTasteProfiles(_ context.Context, minScore float64) (int64, error) {
+	f.refreshArgs = append(f.refreshArgs, minScore)
+	return 3, nil
+}
+
+func (f *fakeSuggestions) RefreshUserSuggestions(_ context.Context, arg ports.UserSuggestionRefresh) (int64, error) {
+	f.userRuns = append(f.userRuns, arg)
+	if f.refreshErr != nil {
+		return 0, f.refreshErr
+	}
+	f.run = &sqlc.GetSuggestionRefreshRow{Timezone: arg.Timezone, ComputedAt: arg.ComputedAt, Stored: int32(len(f.rows))}
+	return int64(len(f.rows)), nil
+}
+
+func (f *fakeSuggestions) GetSuggestionRefresh(context.Context, sqlc.GetSuggestionRefreshParams) (sqlc.GetSuggestionRefreshRow, error) {
+	if f.run == nil {
+		return sqlc.GetSuggestionRefreshRow{}, sql.ErrNoRows
+	}
+	return *f.run, nil
+}
+
+func (f *fakeSuggestions) GetUserPreferences(context.Context, uuid.UUID) (sqlc.UserPreference, error) {
+	if f.frequency == "" {
+		return sqlc.UserPreference{}, sql.ErrNoRows
+	}
+	return sqlc.UserPreference{RecommendationFrequency: f.frequency}, nil
 }
 
 func newFakeSuggestions() *fakeSuggestions {
@@ -74,7 +105,7 @@ func TestSuggestionsTextosDelMotivo(t *testing.T) {
 		suggestionRow(domain.SuggestionCommonArtists, 1, []uuid.UUID{hoke}, 0),
 		suggestionRow(domain.SuggestionSimilarTaste, 0, nil, 0.97),
 	}
-	page, err := NewSuggestionService(store, store).Suggestions(context.Background(), uuid.New(), 4)
+	page, err := NewSuggestionService(store, store, "").Suggestions(context.Background(), uuid.New(), 4, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +141,7 @@ func TestSuggestionsCompletaConPopulares(t *testing.T) {
 	store.popular = []sqlc.ListPopularUsersRow{{ID: uuid.New(), Username: "popular1"}, {ID: uuid.New(), Username: "popular2"}, {ID: uuid.New(), Username: "popular3"}}
 	viewer := uuid.New()
 
-	page, err := NewSuggestionService(store, store).Suggestions(context.Background(), viewer, 3)
+	page, err := NewSuggestionService(store, store, "").Suggestions(context.Background(), viewer, 3, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,22 +154,25 @@ func TestSuggestionsCompletaConPopulares(t *testing.T) {
 	}
 }
 
+// Si el cálculo falla y nunca hubo uno, se responden populares sin
+// computed_at.
 func TestSuggestionsUsuarioSinCalculo(t *testing.T) {
 	store := newFakeSuggestions()
+	store.refreshErr = errors.New("conexión perdida")
 	store.popular = []sqlc.ListPopularUsersRow{{ID: uuid.New(), Username: "popular1"}}
-	page, err := NewSuggestionService(store, store).Suggestions(context.Background(), uuid.New(), 0)
+	page, err := NewSuggestionService(store, store, "").Suggestions(context.Background(), uuid.New(), 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.ComputedAt != nil || page.Limit != DefaultSuggestionLimit || len(page.Users) != 1 || store.lastPopular.MaxResults != DefaultSuggestionLimit {
+	if page.ComputedAt != nil || page.NextRefreshAt != nil || page.Limit != DefaultSuggestionLimit || len(page.Users) != 1 || store.lastPopular.MaxResults != DefaultSuggestionLimit {
 		t.Fatalf("página inesperada: %+v", page)
 	}
 }
 
 func TestSuggestionsValidaLimit(t *testing.T) {
-	svc := NewSuggestionService(newFakeSuggestions(), nil)
+	svc := NewSuggestionService(newFakeSuggestions(), nil, "")
 	for _, limit := range []int{-1, MaxSuggestionLimit + 1} {
-		_, err := svc.Suggestions(context.Background(), uuid.New(), limit)
+		_, err := svc.Suggestions(context.Background(), uuid.New(), limit, "")
 		var v *domain.ValidationError
 		if !errors.As(err, &v) {
 			t.Errorf("limit %d: esperaba ValidationError, obtuve %v", limit, err)
@@ -146,13 +180,14 @@ func TestSuggestionsValidaLimit(t *testing.T) {
 	}
 }
 
+// El worker solo recalcula los perfiles acústicos (PREF-02).
 func TestSuggestionsRefreshUsaElUmbral(t *testing.T) {
 	store := newFakeSuggestions()
-	profiles, suggestions, err := NewSuggestionService(store, store).Refresh(context.Background())
-	if err != nil || profiles != 3 || suggestions != 6 {
-		t.Fatalf("refresh: %d %d %v", profiles, suggestions, err)
+	profiles, err := NewSuggestionService(store, store, "").Refresh(context.Background())
+	if err != nil || profiles != 3 {
+		t.Fatalf("refresh: %d %v", profiles, err)
 	}
-	if store.refreshArgs[0] != SuggestionMinScore || store.refreshArgs[1] != suggestionsPerUser {
-		t.Fatalf("parámetros del cálculo: %v", store.refreshArgs)
+	if len(store.refreshArgs) != 1 || store.refreshArgs[0] != SuggestionMinScore || len(store.userRuns) != 0 {
+		t.Fatalf("parámetros del cálculo: %v, cálculos por usuario: %v", store.refreshArgs, store.userRuns)
 	}
 }

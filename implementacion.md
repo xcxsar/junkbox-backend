@@ -897,7 +897,7 @@ junkbox-backend/
 ├── db/
 │   ├── docker-compose.yml       # Postgres (pgvector) y Mailpit
 │   ├── migrations/
-│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02); user_preferences (PREF-01); login_attempts (AUTH-07)
+│   ├── queries/                 # song_metadata, users, refresh_tokens, revoked_tokens; catalog (F3); user_email_tokens, email_outbox (AUTH-02); user_consents (AUTH-03); ratings, reviews (F4); recommendations (HOME-01); feed, social, comments (HOME-04); suggestions (HOME-05); password_attempts (USER-02); user_preferences (PREF-01); login_attempts (AUTH-07); recommendations y suggestions amplían HOME-01/05 (PREF-02)
 │   ├── scripts/                 # ingest_songs.sql, truncate_all.sql, backfill_artists.sql (F3)
 │   └── seed/
 ├── internal/
@@ -2710,6 +2710,8 @@ Si se vuelve a desplegar con varias instancias, los workers en segundo plano deb
 
 La sección "Hecho para tus oídos" del frontend usaba una plantilla fija de 8 canciones, igual para todos. `GET /api/v1/home` la reemplaza con recomendaciones del motor de contenido. Las decisiones de producto y el contrato para el frontend están en [`docs/solicitudes.md` (HOME-01)](docs/solicitudes.md); aquí se documenta la implementación.
 
+> **PREF-02:** la selección ya no se calcula en cada petición. Se guarda por usuario (`home_selections`) y se renueva según su frecuencia de recomendaciones. El cálculo de esta sección (semilla, similares, populares) no cambió, pero ahora pide 50 canciones. Ver §25.
+
 ### 9.1 Origen: el Motor de `../recommendation-engine`
 
 El notebook `recommendation_engine.ipynb` define `recommend_songs(track_name, artist_name, top_k, genre, min_year, max_year)`:
@@ -2943,6 +2945,8 @@ El panel de escritorio "Conecta por lo que suena" sugiere usuarios con gustos pa
 - `InsertTasteProfiles` expande cada embedding (`embedding::real[]` con `unnest … WITH ORDINALITY`), calcula la media ponderada por dimensión y la vuelve a armar como `vector`.
 - `InsertSuggestions` cruza los artistas que le gustan a cada usuario (`common`) y compara todos los perfiles entre sí (`acoustic`). Une ambos con `FULL JOIN`, numera con `row_number()` y guarda hasta 100 por usuario: se guardan de más porque al leer se quitan los que ya sigue. `common_artist_ids` guarda los 3 artistas en común más populares, para el texto.
 
+> **PREF-02:** el worker ya solo reconstruye `user_taste_profiles`. Las sugerencias de cada usuario se calculan al pedirlas, según su frecuencia, con `InsertSuggestionsForUser` (la misma consulta acotada a un usuario). Ver §25.
+
 Lo ejecuta `SuggestionWorker` dentro del servidor, al arrancar y cada `SUGGESTIONS_REFRESH_INTERVAL` (default 1 h, mínimo 1 min). También `junkbox-backend suggestions refresh` (`make suggestions-refresh`). El proyecto corre con una sola instancia (§8), así que no hace falta coordinar varias ejecuciones. Un error se registra en el log y se siguen sirviendo las sugerencias anteriores. Con los datos del seed tarda ~80 ms.
 
 **Limitación conocida:** `acoustic` compara cada par de usuarios (O(n²)) y `common` hace un self-join de los artistas que les gustan. Con el volumen del proyecto basta. Con miles de usuarios activos habría que acotarlo: un índice vectorial sobre `user_taste_profiles` (k vecinos por usuario) y un tope de artistas por usuario.
@@ -2953,7 +2957,7 @@ Lo ejecuta `SuggestionWorker` dentro del servidor, al arrancar y cada `SUGGESTIO
 
 1. `ListSuggestionsForUser` lee las precalculadas en orden y quita a los que el usuario ya sigue (`NOT EXISTS follows`). Seguir a alguien lo saca del panel sin esperar al recálculo. Las filas de usuarios borrados desaparecen por `ON DELETE CASCADE`.
 2. `ListArtistsByIDs` trae, en una sola consulta, los nombres y fotos de los artistas en común de toda la página.
-3. Si faltan elementos para llegar a `limit`, `ListPopularUsers` completa con los usuarios con más seguidores (desempate: más reseñas), sin el propio usuario, sin los que sigue y sin los ya sugeridos. Un usuario nuevo, sin fila precalculada, recibe solo populares (`computed_at: null`).
+3. Si faltan elementos para llegar a `limit`, `ListPopularUsers` completa con los usuarios con más seguidores (desempate: más reseñas), sin el propio usuario, sin los que sigue y sin los ya sugeridos. Un usuario nuevo, sin fila precalculada, recibe solo populares (`computed_at: null`). *(PREF-02: ahora la primera visita calcula las suyas y `computed_at` es cuándo se calcularon, aunque no dejaran ninguna.)*
 
 El texto del motivo se arma en el servicio: "También escucha A", "También escucha A y B" y "También escucha A, B y N más". Para `similar_taste`, "Gustos parecidos a los tuyos"; para los populares, "Popular en JunkBox". La ruta fija `/users/suggestions` se registra antes que `/users/{id}`; chi la prefiere, así que un usuario llamado `suggestions` solo es accesible por UUID.
 
@@ -3288,7 +3292,7 @@ Toda cuenta tiene avatar: si no elige uno, recibe el robot "bottts" de DiceBear 
 
 `GET` y `PATCH /api/v1/users/me/preferences` guardan la "Frecuencia de recomendaciones" de Configuración: `weekly` (por defecto), `every_3_days`, `daily` o `never`. Contrato en el README (endpoints 34 y 35) y decisiones en [`docs/solicitudes.md` (PREF-01)](docs/solicitudes.md).
 
-**Todavía no tiene efecto:** se guarda y se devuelve, pero nada la consulta. `GET /home` sigue calculando las recomendaciones en cada petición (§9). Cuando una función la use (refresco periódico de Inicio o un correo de recomendaciones), solo cambiará quien la lea, no el contrato.
+**Efecto (PREF-02, §25):** decide cada cuánto se renuevan "Hecho para tus oídos" y las sugerencias de usuarios. La leen `RecommendationService` y `SuggestionService` (`recommendationFrequency`). El contrato de estos endpoints no cambió.
 
 - **Esquema (`20261205000019_user_preferences.sql`):** `user_preferences (user_id PK → users ON DELETE CASCADE, recommendation_frequency TEXT NOT NULL DEFAULT 'weekly' CHECK (…), updated_at)`, con el trigger `set_updated_at`. Es una fila por usuario y una columna tipada por preferencia; las futuras se añaden como columnas. Se eligió `TEXT` + `CHECK` en lugar de un `ENUM`, porque cambiar la lista es un `ALTER` del `CHECK` y se puede revertir.
 - **Sin fila = valores por defecto.** No hay relleno ni se crea la fila al leer: `PreferencesService.Get` traduce `sql.ErrNoRows` a `domain.DefaultUserPreferences`. El valor por defecto está en tres sitios que deben coincidir: el `DEFAULT` de la columna, `domain.DefaultUserPreferences` y el `COALESCE` del `INSERT` en `UpsertUserPreferences`. Lo mismo pasa con la lista de valores: el `CHECK` y `domain.RecommendationFrequencies`.
@@ -3650,3 +3654,74 @@ El handler pasa la IP al servicio con `requestIP(r)`.
 - Unitarias: `login_limit_test.go` (5 fallos por cuenta+IP y otra IP libre; ventana deslizante; email y username comparten contador; inexistente cuenta igual; UUID como identificador; tope por cuenta; límite por IP; el login correcto reinicia la cuenta pero no la IP; `loginIPKey`; `ceilMinutes`), `client_ip_test.go` y `TestTrustedProxies`.
 - Contra PostgreSQL (`make test-db`): `TestLoginAttemptsContraPostgres` (conteos, `exclude_id`, `cleared_at`, purga) y `TestAccountTxReiniciaIntentosDeLogin`.
 - Prueba manual: 5 × `401` y luego `429` con `Retry-After: 899` y `"demasiados intentos; inténtalo de nuevo en 15 minutos"`. Un `X-Forwarded-For` falso no cambió la IP contada y salió el aviso en el log.
+
+## 25. PREF-02: La Frecuencia de Recomendaciones Tiene Efecto
+
+La frecuencia de PREF-01 decide cada cuánto se renuevan "Hecho para tus oídos" (`GET /home`) y las sugerencias de usuarios (`GET /users/suggestions`). Contrato en el README (endpoints 23 y 28) y decisiones en [`docs/solicitudes.md` (PREF-02)](docs/solicitudes.md).
+
+### 25.1 Calendario (`services/refresh_schedule.go`)
+
+`nextRefresh(frequency, computedAt, loc)` devuelve la primera renovación posterior al cálculo, siempre a medianoche en la zona `loc`:
+
+| Frecuencia | Siguiente renovación |
+|---|---|
+| `daily` | La medianoche siguiente |
+| `every_3_days` | La siguiente medianoche cuyo día civil, contado desde 1970-01-01, es múltiplo de 3 (el mismo ciclo para todos) |
+| `weekly` (y valores desconocidos) | El lunes siguiente a las 00:00; calculada un lunes, el de la semana próxima |
+| `never` | `nil` |
+
+- Los días se cuentan con la fecha civil en UTC (`time.Date(y, m, d, …, UTC)`), así que el DST no mueve el ciclo.
+- Si la medianoche no existe por un cambio de horario (America/Santiago, 2026-09-06), `time.Date` devuelve una hora del día anterior. Se avanza de hora en hora hasta el primer instante del día que toca, para no renovar antes.
+- `refreshDue` es `now >= nextRefresh`. `next_refresh_at` no se guarda: se deriva al leer, así que cambiar la frecuencia (`PATCH`) no toca nada más.
+- La zona sale de `?tz=` (validada con `loadTimezone`, como el feed) o de `FEED_DEFAULT_TIMEZONE`. Se guarda con cada cálculo, y la fecha de una selección se calcula con **su** zona, no con la de la petición. La zona de la petición solo se usa al calcular una selección nueva.
+
+### 25.2 Esquema (`20261211000024_recommendation_refresh.sql`)
+
+- `home_selections (user_id PK → users ON DELETE CASCADE, strategy CHECK (similar_to_last | popular), seed_id, track_ids INT[], timezone, computed_at)`.
+- `user_suggestion_refreshes (user_id PK → users ON DELETE CASCADE, timezone, computed_at)`. Hace falta aparte de `user_suggestions` porque un cálculo puede no dejar ninguna fila.
+- `computed_at` lo pone el servicio (`s.now()`), no `NOW()`, para que los tests controlen el reloj.
+
+### 25.3 `GET /home` (`RecommendationService.Home`)
+
+1. Valida `limit` y `tz` y lee la frecuencia (sin fila de preferencias = `weekly`).
+2. Si hay selección guardada y no está vencida (`stale`), la sirve:
+   - `ListHomeTracksByIDs` rehidrata hasta `limit` canciones en el orden guardado (`array_position`), sin lo ya calificado o reseñado, con las mismas columnas que `ListPopularTracks`.
+   - `GetHomeSeed` trae la semilla. Si la canción ya no existe, `seed` es `null`.
+   - Si no queda ninguna canción (el usuario votó las 50), se recalcula.
+3. `stale` es `true` si venció o si la selección es `popular` y `GetRecommendationSeed` devuelve una semilla con `activity_at` posterior a `computed_at`. Esa comparación evita recalcular en bucle cuando la semilla ya existía y no dio similares. Se aplica también con `never`.
+4. Para recalcular, `selectTracks` sigue el mismo flujo de HOME-01 con `MaxResults = 50`. `UpsertHomeSelection` guarda la selección y se responden las primeras `limit`, con imágenes solo para esas. Si guardar falla, se registra en el log y se responde igual.
+
+Dos peticiones simultáneas cuando vence la selección pueden calcular las dos. El `UPSERT` deja la última y no hay daño, así que no se coordinan.
+
+### 25.4 `GET /users/suggestions` (`SuggestionService.Suggestions`)
+
+`ensureFresh` lee `GetSuggestionRefresh`, que devuelve la zona, `computed_at`, `stored` (filas guardadas) y `new_likes` (calificaciones ≥ 3.5 posteriores al cálculo). Recalcula si nunca hubo cálculo, si venció, o si `stored = 0` y `new_likes`.
+
+`postgres.SuggestionRefresher.RefreshUserSuggestions` hace todo en una transacción:
+
+1. `UpsertSuggestionRefresh` va **primero**: bloquea la fila del usuario, así que dos cálculos simultáneos del mismo usuario se hacen uno detrás del otro.
+2. `InsertTasteProfiles` con `user_id`: recalcula su perfil acústico. Si no le gusta nada con embedding, `DeleteTasteProfileForUser`.
+3. `DeleteSuggestionsForUser` + `InsertSuggestionsForUser`: la consulta de HOME-05 acotada a ese usuario en `common` y `acoustic`.
+
+Si el cálculo falla, se registra en el log y se sirven las sugerencias anteriores con su `computed_at` (o solo populares si nunca hubo). Quitar a los seguidos y completar con populares sigue en vivo, como en HOME-05.
+
+El worker (`RefreshTasteProfiles`) solo reconstruye `user_taste_profiles` (`DELETE` + `INSERT … ON CONFLICT DO UPDATE`). El `ON CONFLICT` cubre que coincida con el cálculo de un usuario: el worker borra todas las filas y el cálculo del usuario espera esa fila. Al confirmarse el worker, el `INSERT` del usuario actualiza la fila nueva en lugar de chocar con ella. `TestUserSuggestionsContraPostgres` lanza cuatro cálculos del mismo usuario y el worker a la vez.
+
+### 25.5 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema | `db/migrations/20261211000024_recommendation_refresh.sql` |
+| Queries | `recommendations.sql` (`GetRecommendationSeed` con `activity_at`; `GetHomeSelection`, `UpsertHomeSelection`, `ListHomeTracksByIDs`, `GetHomeSeed`); `suggestions.sql` (`InsertTasteProfiles` con `user_id` opcional y `ON CONFLICT`, `DeleteTasteProfileForUser`, `DeleteSuggestionsForUser`, `InsertSuggestionsForUser`, `UpsertSuggestionRefresh`, `GetSuggestionRefresh`) |
+| Dominio | `HomeSection.NextRefreshAt` (`recommendation.go`), `SuggestionPage.NextRefreshAt` (`social.go`) |
+| Puertos | `RecommendationStore` amplía; `SuggestionStore` amplía; `SuggestionRefresher` pasa a `RefreshTasteProfiles` y `RefreshUserSuggestions` (`UserSuggestionRefresh`) |
+| Servicios | `refresh_schedule.go` (calendario, `recommendationFrequency`); `recommendation_service.go`; `suggestion_service.go` |
+| Adaptadores | `postgres/recommendation_store.go`, `postgres/suggestion_store.go`; `handlers_home.go` y `handlers_social.go` leen `tz` |
+| Cableado | `cmd/server.go` y `cmd/suggestions.go` pasan `cfg.FeedDefaultTimezone` |
+
+### 25.6 Verificación
+
+- Unitarias: `refresh_schedule_test.go`, `recommendation_refresh_test.go`, y los tests de HOME-01, HOME-05 y del handler de `/home` adaptados.
+- Contra PostgreSQL (`make test-db`): `TestHomeSelectionContraPostgres` y `TestUserSuggestionsContraPostgres`. Migración probada en ambos sentidos.
+- Prueba manual con un usuario temporal (detalle en `docs/solicitudes.md`): primera visita `popular` con `next_refresh_at` del lunes; renovación al calificar la primera canción; lo calificado sale sin recalcular; `daily`, `never` y vencimientos forzados moviendo `computed_at` en la BD; sugerencias calculadas una vez y recalculadas al vencer; `tz` inválida → `400`.
+

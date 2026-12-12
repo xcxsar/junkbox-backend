@@ -78,13 +78,17 @@ type Querier interface {
 	DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteSpotifyLink(ctx context.Context, userID uuid.UUID) error
-	DeleteSuggestions(ctx context.Context) error
-	// Sugerencias de usuarios (HOME-05). El cálculo por lotes reconstruye las
-	// dos tablas dentro de una transacción (postgres.SuggestionStore):
-	// primero los perfiles acústicos y luego las sugerencias, que los usan.
-	// "Le gusta" es una calificación >= min_score (3.5); las reseñas sin voto
-	// no cuentan.
-	// --- Cálculo por lotes ---
+	// --- Sugerencias de un usuario ---
+	DeleteSuggestionsForUser(ctx context.Context, userID uuid.UUID) error
+	DeleteTasteProfileForUser(ctx context.Context, userID uuid.UUID) error
+	// Sugerencias de usuarios (HOME-05). "Le gusta" es una calificación >=
+	// min_score (3.5); las reseñas sin voto no cuentan.
+	//
+	// PREF-02: el worker recalcula cada hora los perfiles acústicos de todos
+	// (postgres.SuggestionRefresher.RefreshTasteProfiles). Las sugerencias de
+	// cada usuario se recalculan al pedirlas, cuando vencen según su frecuencia
+	// (RefreshUserSuggestions), junto con su propio perfil.
+	// --- Perfiles acústicos ---
 	DeleteTasteProfiles(ctx context.Context) error
 	EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) error
 	ExistsUserByEmailOrUsername(ctx context.Context, arg ExistsUserByEmailOrUsernameParams) (bool, error)
@@ -116,6 +120,10 @@ type Querier interface {
 	// devuelve nulos (speechiness, liveness y a veces instrumentalness).
 	GetCatalogFeatureMedians(ctx context.Context) (GetCatalogFeatureMediansRow, error)
 	GetComment(ctx context.Context, id uuid.UUID) (GetCommentRow, error)
+	// GetHomeSeed devuelve los datos de la semilla de una selección guardada.
+	GetHomeSeed(ctx context.Context, id int32) (GetHomeSeedRow, error)
+	// --- Selección guardada (PREF-02) ---
+	GetHomeSelection(ctx context.Context, userID uuid.UUID) (HomeSelection, error)
 	// Seguidores y Me gusta (HOME-04).
 	// GetPublicProfile acepta el UUID o el username; el otro se pasa vacío
 	// (uuid.Nil / ''). followed_by_me: viewer_id sigue a este usuario.
@@ -131,7 +139,9 @@ type Querier interface {
 	// en la otra.
 	// GetRecommendationSeed devuelve la canción con embedding que el usuario
 	// calificó o reseñó más recientemente (por updated_at: editar cuenta). Las
-	// calificaciones y reseñas de álbumes o artistas no cuentan.
+	// calificaciones y reseñas de álbumes o artistas no cuentan. activity_at es
+	// cuándo la calificó o reseñó (PREF-02: una selección popular se renueva si
+	// aparece una semilla posterior a ella).
 	GetRecommendationSeed(ctx context.Context, userID uuid.UUID) (GetRecommendationSeedRow, error)
 	GetRefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error)
 	GetReviewByID(ctx context.Context, arg GetReviewByIDParams) (GetReviewByIDRow, error)
@@ -151,6 +161,10 @@ type Querier interface {
 	// product no se expone: con la app en Development Mode Spotify no lo
 	// devuelve (SPOT-01); se sigue guardando por si llega a devolverlo.
 	GetSpotifyLinkSummary(ctx context.Context, userID uuid.UUID) (sql.NullString, error)
+	// GetSuggestionRefresh devuelve el último cálculo del usuario, cuántas
+	// sugerencias dejó y si desde entonces calificó algo con >= min_score
+	// (new_likes): una lista vacía se recalcula en cuanto hay gustos nuevos.
+	GetSuggestionRefresh(ctx context.Context, arg GetSuggestionRefreshParams) (GetSuggestionRefreshRow, error)
 	// GetTrack acepta el id local o el track_id de Spotify; el otro se pasa
 	// vacío (0 / '') para que solo coincida uno de los dos índices.
 	GetTrack(ctx context.Context, arg GetTrackParams) (GetTrackRow, error)
@@ -177,18 +191,20 @@ type Querier interface {
 	InsertPasswordAttempt(ctx context.Context, userID uuid.UUID) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
 	InsertSpotifyOAuthState(ctx context.Context, arg InsertSpotifyOAuthStateParams) error
-	// InsertSuggestions arma, para cada usuario, hasta max_per_user
-	// sugerencias: primero quienes comparten artistas que les gustan (más
-	// artistas en común = más arriba; desempate por similitud acústica) y luego
-	// quienes solo tienen un perfil acústico cercano. Un artista "le gusta" si
-	// calificó con >= min_score al artista, a un álbum suyo o a una canción
-	// suya. Compara todos los perfiles entre sí: con muchos usuarios habría que
+	// InsertSuggestionsForUser arma hasta max_per_user sugerencias para
+	// user_id: primero quienes comparten artistas que le gustan (más artistas
+	// en común = más arriba; desempate por similitud acústica) y luego quienes
+	// solo tienen un perfil acústico cercano. Un artista "le gusta" si calificó
+	// con >= min_score al artista, a un álbum suyo o a una canción suya.
+	// Compara su perfil con todos los demás: con muchos usuarios habría que
 	// acotarlo con un índice vectorial.
-	InsertSuggestions(ctx context.Context, arg InsertSuggestionsParams) (int64, error)
+	InsertSuggestionsForUser(ctx context.Context, arg InsertSuggestionsForUserParams) (int64, error)
 	// InsertTasteProfiles promedia, dimensión por dimensión, los embeddings de
 	// lo que le gusta a cada usuario, ponderados por la calificación. Un álbum
-	// aporta el promedio de sus pistas como un solo elemento.
-	InsertTasteProfiles(ctx context.Context, minScore float64) (int64, error)
+	// aporta el promedio de sus pistas como un solo elemento. Con user_id solo
+	// calcula el de ese usuario. ON CONFLICT: el worker global y el cálculo de
+	// un usuario pueden coincidir.
+	InsertTasteProfiles(ctx context.Context, arg InsertTasteProfilesParams) (int64, error)
 	InsertUserConsent(ctx context.Context, arg InsertUserConsentParams) error
 	InvalidateEmailTokens(ctx context.Context, arg InvalidateEmailTokensParams) error
 	IsAccessTokenRevoked(ctx context.Context, jti uuid.UUID) (bool, error)
@@ -213,6 +229,10 @@ type Querier interface {
 	// ListFollowingFeed ("Siguiendo"): reseñas de los usuarios que sigue
 	// viewer_id, de la más nueva a la más antigua.
 	ListFollowingFeed(ctx context.Context, arg ListFollowingFeedParams) ([]ListFollowingFeedRow, error)
+	// ListHomeTracksByIDs rehidrata una selección guardada: las canciones de
+	// ids en su orden, sin las que el usuario ya calificó o reseñó, hasta
+	// max_results. Mismas columnas que ListPopularTracks.
+	ListHomeTracksByIDs(ctx context.Context, arg ListHomeTracksByIDsParams) ([]ListHomeTracksByIDsRow, error)
 	// --- Worker de embeddings ---
 	ListPendingEmbeddingTracks(ctx context.Context, arg ListPendingEmbeddingTracksParams) ([]ListPendingEmbeddingTracksRow, error)
 	// Feeds de reseñas de Inicio (HOME-04). Devuelven las mismas columnas que
@@ -376,6 +396,7 @@ type Querier interface {
 	// popularidad ni imagen: en conflicto no se pisan los valores conocidos.
 	UpsertArtistBySpotifyID(ctx context.Context, arg UpsertArtistBySpotifyIDParams) (UpsertArtistBySpotifyIDRow, error)
 	UpsertArtistRating(ctx context.Context, arg UpsertArtistRatingParams) (UpsertArtistRatingRow, error)
+	UpsertHomeSelection(ctx context.Context, arg UpsertHomeSelectionParams) error
 	// Una canción del CSV que ya tiene embedding conserva sus datos históricos;
 	// solo se completan los enlaces y el ISRC. pending_embedding queda TRUE solo
 	// si aún no hay vector.
@@ -395,6 +416,10 @@ type Querier interface {
 	// cuenta de Spotify ya está vinculada a otro usuario falla con
 	// unique_violation (spotify_links_spotify_user_id_key).
 	UpsertSpotifyLink(ctx context.Context, arg UpsertSpotifyLinkParams) error
+	// UpsertSuggestionRefresh registra el cálculo. Va primero en la
+	// transacción: bloquea la fila del usuario, así que dos cálculos
+	// simultáneos del mismo usuario se hacen uno detrás del otro.
+	UpsertSuggestionRefresh(ctx context.Context, arg UpsertSuggestionRefreshParams) error
 	// UpsertUserPreferences (PATCH parcial): crea la fila con los defaults de la
 	// tabla si no existe y aplica solo las preferencias enviadas (NULL = no
 	// cambiar).
