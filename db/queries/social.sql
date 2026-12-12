@@ -1,15 +1,34 @@
 -- Seguidores y Me gusta (HOME-04).
 
 -- GetPublicProfile acepta el UUID o el username; el otro se pasa vacío
--- (uuid.Nil / ''). followed_by_me: viewer_id sigue a este usuario.
+-- (uuid.Nil / ''). followed_by_me: viewer_id sigue a este usuario. Las
+-- columnas song_/album_/artist_ son las estadísticas de calificaciones por
+-- tipo (PROF-03, tabla user_rating_stats; *_halves = suma de score*2).
 -- name: GetPublicProfile :one
 SELECT
     u.id, u.username, u.display_name, u.avatar_url, u.created_at,
     (SELECT count(*) FROM follows f WHERE f.followee_id = u.id) AS followers_count,
     (SELECT count(*) FROM follows f WHERE f.follower_id = u.id) AS following_count,
     (SELECT count(*) FROM reviews r WHERE r.user_id = u.id) AS reviews_count,
-    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = u.id)::bool AS followed_by_me
+    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = u.id)::bool AS followed_by_me,
+    rs.song_ratings, rs.song_halves, rs.song_five_star,
+    rs.album_ratings, rs.album_halves, rs.album_five_star,
+    rs.artist_ratings, rs.artist_halves, rs.artist_five_star
 FROM users u
+CROSS JOIN LATERAL (
+    SELECT
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_five_star,
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_five_star,
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_five_star
+    FROM user_rating_stats s
+    WHERE s.user_id = u.id
+) rs
 WHERE u.id = sqlc.arg(id)::uuid OR u.username = sqlc.arg(username)::text
 LIMIT 1;
 

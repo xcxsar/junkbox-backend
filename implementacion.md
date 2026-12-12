@@ -3956,3 +3956,37 @@ WebP no se codifica: en Go puro solo se puede leer, y la imagen se compila con `
   - Tres votos aparecieron en orden inverso, con `review_id` solo en el álbum reseñado y `summary` en todos.
   - Repetir 4 en una canción no la movió; cambiarla a 2 la subió.
   - `target_type=album` dio `total: 1`; un usuario inexistente dio `404` y sin token `401`.
+
+## 30. PROF-03: Estadísticas de Calificaciones del Perfil
+
+`GET /users/{id}` añade `ratings_count`, `average_score` y `five_star_count` (totales), más `ratings_by_type` con lo mismo para `song`, `album` y `artist`. Lo usan ProfileStats y "Una vida en canciones". Contrato en el README (sección de seguidores) y decisiones en [`docs/solicitudes.md` (PROF-03)](docs/solicitudes.md).
+
+**Migración (`20261212000028_user_rating_stats.sql`):**
+- **Tabla `user_rating_stats`:**
+  - clave primaria `(user_id, target_type)`, con `target_type` en `song | album | artist`;
+  - columnas `ratings_count`, `score_halves BIGINT` (suma de score×2: entera y exacta) y `five_star_count`, todas con `CHECK >= 0`;
+  - borrado en cascada desde `users`.
+- **Trigger `trigger_ratings_user_stats`:**
+  - corre `AFTER INSERT OR DELETE OR UPDATE OF score, user_id, song_id, album_id, artist_id ON ratings` y llama a `apply_user_rating_delta`, que resta el voto viejo y suma el nuevo con `adjust_user_rating_stats`;
+  - es el mismo patrón de deltas que `adjust_rating_stats` (§6.2): O(1) por voto y sin perder votos concurrentes, porque el `UPDATE` bloquea la fila.
+  - **Sumar** hace `INSERT … ON CONFLICT DO UPDATE`.
+  - **Restar** hace solo `UPDATE`. En la cascada de USER-05 los votos se borran mientras se borra el usuario, y un `INSERT` fallaría por la FK. Si la fila de stats ya se borró, el `UPDATE` no toca nada.
+- **Relleno:** un `INSERT … SELECT … GROUP BY` desde `ratings`.
+- **Down:** borra el trigger, las funciones y la tabla.
+
+**Query:** `GetPublicProfile` hace `CROSS JOIN LATERAL` sobre las filas del usuario en `user_rating_stats` (como mucho 3, por la clave primaria). Con `sum(...) FILTER (WHERE target_type = …)` y `coalesce(…, 0)` devuelve 9 columnas: `song_ratings`, `song_halves`, `song_five_star` y lo mismo para `album_` y `artist_`.
+
+**Servicio:**
+- `SocialService.Profile` arma `RatingsByType` con `ratingSummary` y suma los tres tipos para el `RatingSummary` embebido en `PublicProfile`.
+- El promedio sale de `roundedAverage(halves, count)`, extraído de `ratingsFromDistribution` (RATE-01). Redondea a 2 decimales, la mitad hacia arriba, con aritmética entera, y devuelve `nil` sin votos. Catálogo y perfil redondean igual.
+- Follow y Unfollow devuelven el perfil, así que también traen los campos nuevos.
+
+**Verificación:**
+- **Unitarias:** `TestProfileRatingStats` (totales, desglose, redondeo de 33 medias / 4 votos a 4,13, tipo sin votos con `null`, forma del JSON con `average_score: null` presente) y `TestProfileSinCalificaciones`.
+- **Contra PostgreSQL:** `TestUserRatingStatsContraPostgres` compara la tabla con un agregado real sobre `ratings` tras insertar votos de los tres tipos, repetir un puntaje, cambiarlo (5 → 3,5 mueve el 5 estrellas), borrar un voto y eliminar al usuario. Tras eliminarlo, la cascada no falla, no quedan filas suyas y las de otra persona siguen cuadrando.
+- **Migración:** probada en ambos sentidos; el relleno cuadra con `ratings`.
+- **Prueba manual** con un usuario temporal, borrado con `DELETE /users/me`:
+  - Sin votos, todo en 0 / `null`.
+  - Canción 5, canción 2,5 y álbum 4 → `3`, `3.83`, `1`.
+  - Repetir el 5 no cambió nada; pasarlo a 3 → `3.17` y 0 de 5 estrellas.
+  - Tras borrar la cuenta, los contadores del resto siguieron cuadrando con `ratings`.

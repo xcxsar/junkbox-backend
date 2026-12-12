@@ -506,7 +506,7 @@ Endpoints sociales nuevos (detalle y ejemplos en el README, endpoints 25–27):
 
 | Método | Ruta | Respuesta |
 | --- | --- | --- |
-| `GET` | `/users/{id}` (UUID o username) | Perfil: `followers_count`, `following_count`, `reviews_count`, `followed_by_me`, `is_me` |
+| `GET` | `/users/{id}` (UUID o username) | Perfil: `followers_count`, `following_count`, `reviews_count`, `followed_by_me`, `is_me`; desde PROF-03 también `ratings_count`, `average_score`, `five_star_count` y `ratings_by_type` |
 | `POST` / `DELETE` | `/users/{id}/follow` | Perfil actualizado; idempotente; seguirte a ti mismo → `400` |
 | `GET` | `/users/{id}/followers`, `/users/{id}/following` | `{ users, next_cursor }` |
 | `POST` / `DELETE` | `/reviews/{id}/like` | `{ review_id, liked, likes_count }`; idempotente |
@@ -1611,6 +1611,72 @@ Formato completo en el README (endpoint 25.2).
   1. Tres votos salieron en orden inverso, con `review_id` solo en el álbum reseñado y `summary` en todos.
   2. Repetir el mismo puntaje no movió la calificación; cambiarlo la subió.
   3. Filtro `album` → `total: 1`; inexistente → `404`; sin token → `401`.
+
+---
+
+### PROF-03 · Estadísticas de calificaciones del perfil
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+`GET /users/{id}` ya traía `reviews_count`, `followers_count` y `following_count`. Faltaban los datos de calificaciones para ProfileStats y "Una vida en canciones": añadir `ratings_count`, `average_score | null` y `five_star_count`.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Qué votos cuentan | Totales de canciones, álbumes y artistas, más un desglose `ratings_by_type` | Todos sin desglose; solo canciones |
+| Forma del desglose | Objeto con las tres claves siempre (`song`, `album`, `artist`), un tipo sin votos con 0 y `null` | Array solo con los tipos votados |
+| Redondeo de `average_score` | 2 decimales, la mitad hacia arriba, con aritmética entera (como `rating.average` del catálogo) | 1 decimal; sin redondear |
+| Cálculo | Contadores en la tabla `user_rating_stats`, mantenidos por un trigger sobre `ratings` | Agregado al vuelo en cada vista; columnas en `users` |
+| `five_star_count` | Solo `score = 5.0` | `score ≥ 4.5` |
+| Desincronización | Nada; un test de Postgres compara los contadores con un agregado real | Job de reconciliación periódica |
+
+Además:
+
+- **Tabla:** `user_rating_stats (user_id, target_type)` con `ratings_count`, `score_halves` (suma de score×2) y `five_star_count`. La migración la rellena con los votos existentes.
+- **Trigger:** al sumar hace upsert; al restar solo `UPDATE`, para que la cascada de USER-05 no intente crear filas de un usuario que se está borrando.
+
+#### Contrato de la API
+
+Formato completo en el README (sección de seguidores, `GET /users/{id}`). Campos nuevos:
+
+```json
+{
+  "ratings_count": 4,
+  "average_score": 4.13,
+  "five_star_count": 2,
+  "ratings_by_type": {
+    "song":   { "ratings_count": 3, "average_score": 3.83, "five_star_count": 1 },
+    "album":  { "ratings_count": 1, "average_score": 5,    "five_star_count": 1 },
+    "artist": { "ratings_count": 0, "average_score": null, "five_star_count": 0 }
+  }
+}
+```
+
+Los mismos campos llegan en las respuestas de `POST` y `DELETE /users/{id}/follow`, que devuelven el perfil. Los errores no cambian.
+
+#### Impacto en el frontend
+
+1. ProfileStats lee `ratings_count`, `average_score` (mostrar "—" si es `null`) y `five_star_count`.
+2. "Una vida en canciones" puede usar `ratings_by_type.song` si solo quiere canciones.
+3. `ratings_count` coincide con `total` de `GET /users/{id}/ratings` sin filtro, y cada tipo con el `total` filtrado.
+
+#### Pendiente / fuera de alcance
+
+- No hay reparto por media estrella en el perfil (como `distribution` del catálogo). Si un gráfico lo necesita, es otra solicitud.
+
+#### Verificación
+
+- `go test ./...`: `TestProfileRatingStats` (totales, desglose, redondeo, `null` en un tipo sin votos, forma del JSON) y `TestProfileSinCalificaciones`.
+- `make test-db`: `TestUserRatingStatsContraPostgres` compara los contadores con un agregado real tras insertar, repetir el puntaje, cambiarlo, borrar un voto y eliminar al usuario. La migración probada en ambos sentidos, con el relleno cuadrando con `ratings`.
+- Prueba manual contra el servidor local con un usuario temporal (borrado al terminar con `DELETE /users/me`):
+  1. Sin votos: 0, `null` y 0 en los totales y en los tres tipos.
+  2. Canción 5, canción 2,5 y álbum 4 → `3`, `3.83`, `1`; canciones `2`, `3.75`, `1`.
+  3. Repetir el 5 no cambió nada; cambiarlo a 3 → `3.17` y `0` de 5 estrellas.
+  4. Al borrar la cuenta, sus filas desaparecieron y los contadores del resto siguieron cuadrando.
 
 ---
 

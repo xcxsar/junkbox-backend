@@ -37,8 +37,28 @@ type PublicProfile struct {
 	FollowersCount int64     `json:"followers_count"`
 	FollowingCount int64     `json:"following_count"`
 	ReviewsCount   int64     `json:"reviews_count"`
-	FollowedByMe   bool      `json:"followed_by_me"`
-	IsMe           bool      `json:"is_me"`
+	// RatingSummary son los totales de calificaciones (PROF-03) y
+	// RatingsByType su desglose por tipo de objetivo.
+	RatingSummary
+	RatingsByType RatingsByType `json:"ratings_by_type"`
+	FollowedByMe  bool          `json:"followed_by_me"`
+	IsMe          bool          `json:"is_me"`
+}
+
+// RatingSummary resume las calificaciones de un usuario. AverageScore va
+// redondeado a 2 decimales y es nil si no hay votos; FiveStarCount cuenta
+// solo los 5,0.
+type RatingSummary struct {
+	RatingsCount  int64    `json:"ratings_count"`
+	AverageScore  *float64 `json:"average_score"`
+	FiveStarCount int64    `json:"five_star_count"`
+}
+
+// RatingsByType es el resumen por tipo de objetivo: siempre las tres claves.
+type RatingsByType struct {
+	Song   RatingSummary `json:"song"`
+	Album  RatingSummary `json:"album"`
+	Artist RatingSummary `json:"artist"`
 }
 
 // FollowEntry es un usuario en una lista de seguidores o seguidos.

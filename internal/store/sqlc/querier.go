@@ -137,7 +137,9 @@ type Querier interface {
 	GetHomeSelection(ctx context.Context, userID uuid.UUID) (HomeSelection, error)
 	// Seguidores y Me gusta (HOME-04).
 	// GetPublicProfile acepta el UUID o el username; el otro se pasa vacío
-	// (uuid.Nil / ''). followed_by_me: viewer_id sigue a este usuario.
+	// (uuid.Nil / ''). followed_by_me: viewer_id sigue a este usuario. Las
+	// columnas song_/album_/artist_ son las estadísticas de calificaciones por
+	// tipo (PROF-03, tabla user_rating_stats; *_halves = suma de score*2).
 	GetPublicProfile(ctx context.Context, arg GetPublicProfileParams) (GetPublicProfileRow, error)
 	GetRatingByID(ctx context.Context, id uuid.UUID) (Rating, error)
 	// Recomendaciones del feed de Inicio (HOME-01). Port de recommend_songs del

@@ -89,6 +89,11 @@ func (s *SocialService) Profile(ctx context.Context, viewerID uuid.UUID, user st
 	if err != nil {
 		return nil, notFoundOr(err, "social: obtener perfil")
 	}
+	byType := domain.RatingsByType{
+		Song:   ratingSummary(r.SongRatings, r.SongHalves, r.SongFiveStar),
+		Album:  ratingSummary(r.AlbumRatings, r.AlbumHalves, r.AlbumFiveStar),
+		Artist: ratingSummary(r.ArtistRatings, r.ArtistHalves, r.ArtistFiveStar),
+	}
 	return &domain.PublicProfile{
 		ID:             r.ID,
 		Username:       r.Username,
@@ -98,9 +103,21 @@ func (s *SocialService) Profile(ctx context.Context, viewerID uuid.UUID, user st
 		FollowersCount: r.FollowersCount,
 		FollowingCount: r.FollowingCount,
 		ReviewsCount:   r.ReviewsCount,
-		FollowedByMe:   r.FollowedByMe,
-		IsMe:           r.ID == viewerID,
+		RatingSummary: ratingSummary(
+			r.SongRatings+r.AlbumRatings+r.ArtistRatings,
+			r.SongHalves+r.AlbumHalves+r.ArtistHalves,
+			r.SongFiveStar+r.AlbumFiveStar+r.ArtistFiveStar,
+		),
+		RatingsByType: byType,
+		FollowedByMe:  r.FollowedByMe,
+		IsMe:          r.ID == viewerID,
 	}, nil
+}
+
+// ratingSummary arma un resumen de calificaciones (PROF-03) a partir de los
+// contadores de user_rating_stats.
+func ratingSummary(count, halves, fiveStar int64) domain.RatingSummary {
+	return domain.RatingSummary{RatingsCount: count, AverageScore: roundedAverage(halves, count), FiveStarCount: fiveStar}
 }
 
 // Follow hace que viewerID siga al usuario. Es idempotente y devuelve el

@@ -37,8 +37,25 @@ SELECT
     (SELECT count(*) FROM follows f WHERE f.followee_id = u.id) AS followers_count,
     (SELECT count(*) FROM follows f WHERE f.follower_id = u.id) AS following_count,
     (SELECT count(*) FROM reviews r WHERE r.user_id = u.id) AS reviews_count,
-    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = u.id)::bool AS followed_by_me
+    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = u.id)::bool AS followed_by_me,
+    rs.song_ratings, rs.song_halves, rs.song_five_star,
+    rs.album_ratings, rs.album_halves, rs.album_five_star,
+    rs.artist_ratings, rs.artist_halves, rs.artist_five_star
 FROM users u
+CROSS JOIN LATERAL (
+    SELECT
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'song'), 0)::bigint AS song_five_star,
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'album'), 0)::bigint AS album_five_star,
+        coalesce(sum(s.ratings_count) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_ratings,
+        coalesce(sum(s.score_halves) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_halves,
+        coalesce(sum(s.five_star_count) FILTER (WHERE s.target_type = 'artist'), 0)::bigint AS artist_five_star
+    FROM user_rating_stats s
+    WHERE s.user_id = u.id
+) rs
 WHERE u.id = $2::uuid OR u.username = $3::text
 LIMIT 1
 `
@@ -59,11 +76,22 @@ type GetPublicProfileRow struct {
 	FollowingCount int64     `json:"following_count"`
 	ReviewsCount   int64     `json:"reviews_count"`
 	FollowedByMe   bool      `json:"followed_by_me"`
+	SongRatings    int64     `json:"song_ratings"`
+	SongHalves     int64     `json:"song_halves"`
+	SongFiveStar   int64     `json:"song_five_star"`
+	AlbumRatings   int64     `json:"album_ratings"`
+	AlbumHalves    int64     `json:"album_halves"`
+	AlbumFiveStar  int64     `json:"album_five_star"`
+	ArtistRatings  int64     `json:"artist_ratings"`
+	ArtistHalves   int64     `json:"artist_halves"`
+	ArtistFiveStar int64     `json:"artist_five_star"`
 }
 
 // Seguidores y Me gusta (HOME-04).
 // GetPublicProfile acepta el UUID o el username; el otro se pasa vacío
-// (uuid.Nil / ”). followed_by_me: viewer_id sigue a este usuario.
+// (uuid.Nil / ”). followed_by_me: viewer_id sigue a este usuario. Las
+// columnas song_/album_/artist_ son las estadísticas de calificaciones por
+// tipo (PROF-03, tabla user_rating_stats; *_halves = suma de score*2).
 func (q *Queries) GetPublicProfile(ctx context.Context, arg GetPublicProfileParams) (GetPublicProfileRow, error) {
 	row := q.db.QueryRowContext(ctx, getPublicProfile, arg.ViewerID, arg.ID, arg.Username)
 	var i GetPublicProfileRow
@@ -77,6 +105,15 @@ func (q *Queries) GetPublicProfile(ctx context.Context, arg GetPublicProfilePara
 		&i.FollowingCount,
 		&i.ReviewsCount,
 		&i.FollowedByMe,
+		&i.SongRatings,
+		&i.SongHalves,
+		&i.SongFiveStar,
+		&i.AlbumRatings,
+		&i.AlbumHalves,
+		&i.AlbumFiveStar,
+		&i.ArtistRatings,
+		&i.ArtistHalves,
+		&i.ArtistFiveStar,
 	)
 	return i, err
 }

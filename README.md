@@ -1339,7 +1339,10 @@ curl -s "http://localhost:8080/api/v1/feed?tab=popular&tz=America/Mazatlan&limit
 #### 25. Perfiles y Seguidores (`/api/v1/users/{id}`)
 `{id}` es el UUID o el username.
 
-- `GET /users/{id}`: perfil público.
+- `GET /users/{id}`: perfil público. Incluye las estadísticas de calificaciones (PROF-03):
+  - `ratings_count`, `average_score` y `five_star_count` son los totales de canciones, álbumes y artistas;
+  - `ratings_by_type` trae lo mismo para `song`, `album` y `artist` (siempre las tres claves);
+  - `average_score` va redondeado a 2 decimales y es `null` sin votos; `five_star_count` cuenta solo los 5,0.
 - `POST /users/{id}/follow` / `DELETE /users/{id}/follow`: seguir o dejar de seguir. Son idempotentes y devuelven el perfil actualizado. Seguirse a uno mismo es `400`.
 - `GET /users/{id}/followers` / `GET /users/{id}/following`: listas paginadas con `cursor` y `limit` (1–50, default 20), del seguimiento más reciente al más antiguo.
 
@@ -1359,6 +1362,14 @@ curl -s -X POST http://localhost:8080/api/v1/users/carlos_andrade/follow \
   "followers_count": 1,
   "following_count": 0,
   "reviews_count": 3,
+  "ratings_count": 4,
+  "average_score": 4.13,
+  "five_star_count": 2,
+  "ratings_by_type": {
+    "song":   { "ratings_count": 3, "average_score": 3.83, "five_star_count": 1 },
+    "album":  { "ratings_count": 1, "average_score": 5,    "five_star_count": 1 },
+    "artist": { "ratings_count": 0, "average_score": null, "five_star_count": 0 }
+  },
   "followed_by_me": true,
   "is_me": false
 }
@@ -1419,7 +1430,7 @@ curl -s "http://localhost:8080/api/v1/users/cesar_beltran/reviews?limit=20" \
 #### 25.2. Historial de Calificaciones (`GET /api/v1/users/{id}/ratings?target_type=&limit=&cursor=`)
 Calificaciones del usuario (UUID o username), del último cambio de puntaje al más antiguo (PROF-02). Cambiar el puntaje de un objetivo lo sube al principio; repetir el mismo puntaje no lo mueve. Las de cualquier usuario son visibles para cualquiera con sesión.
 
-Los parámetros, la paginación (`cursor` ligado al usuario y al filtro), `total` y los errores son los mismos que en el endpoint 25.1.
+Los parámetros, la paginación (`cursor` ligado al usuario y al filtro), `total` y los errores son los mismos que en el endpoint 25.1. Sin filtro, `total` coincide con `ratings_count` de `GET /users/{id}`, y con `target_type` coincide con `ratings_by_type.<tipo>.ratings_count`.
 
 ```bash
 curl -s "http://localhost:8080/api/v1/users/cesar_beltran/ratings?target_type=album" \

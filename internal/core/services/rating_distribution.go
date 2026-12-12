@@ -70,14 +70,22 @@ func ratingsFromDistribution(rows []scoreVotes) *domain.RatingStats {
 		halves += int64(r.score*2) * int64(r.votes)
 	}
 	stats := &domain.RatingStats{Count: int32(count), Distribution: dist}
-	if count > 0 {
-		// average·100 = halves·100 / (2·count), redondeado a la mitad hacia arriba.
-		num, den := halves*100, 2*count
-		cents := (2*num + den) / (2 * den)
-		avg := float64(cents) / 100
-		stats.Average = &avg
-	}
+	stats.Average = roundedAverage(halves, count)
 	return stats
+}
+
+// roundedAverage es el promedio de count votos que suman halves medias
+// estrellas, redondeado a 2 decimales (la mitad hacia arriba) con
+// aritmética entera. Es nil si no hay votos.
+func roundedAverage(halves, count int64) *float64 {
+	if count <= 0 {
+		return nil
+	}
+	// average·100 = halves·100 / (2·count)
+	num, den := halves*100, 2*count
+	cents := (2*num + den) / (2 * den)
+	avg := float64(cents) / 100
+	return &avg
 }
 
 // scoreKey es la clave del reparto: "0.5", "1", "1.5" … "5".

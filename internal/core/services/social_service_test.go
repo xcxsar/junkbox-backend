@@ -23,6 +23,8 @@ type fakeSocial struct {
 	reviews map[uuid.UUID]bool
 	saveErr error
 	lastArg sqlc.GetPublicProfileParams
+	// stats son las columnas de calificaciones que devuelve el perfil.
+	stats sqlc.GetPublicProfileRow
 
 	// Búsqueda de usuarios: lo que devuelve y con qué se llamó.
 	searchRows  []sqlc.SearchUsersRow
@@ -43,7 +45,9 @@ func (f *fakeSocial) GetPublicProfile(_ context.Context, arg sqlc.GetPublicProfi
 					followers++
 				}
 			}
-			return sqlc.GetPublicProfileRow{ID: id, Username: name, FollowersCount: followers, FollowedByMe: f.follows[[2]uuid.UUID{arg.ViewerID, id}]}, nil
+			row := f.stats
+			row.ID, row.Username, row.FollowersCount, row.FollowedByMe = id, name, followers, f.follows[[2]uuid.UUID{arg.ViewerID, id}]
+			return row, nil
 		}
 	}
 	return sqlc.GetPublicProfileRow{}, sql.ErrNoRows
@@ -297,5 +301,59 @@ func TestSearchUsersValidaciones(t *testing.T) {
 				t.Fatal("no debía consultar la base")
 			}
 		})
+	}
+}
+
+// PROF-03: totales y desglose de calificaciones en el perfil.
+func TestProfileRatingStats(t *testing.T) {
+	store := newFakeSocial()
+	id := uuid.New()
+	store.users[id] = "votante"
+	// Canciones: 3 votos (5 + 4,5 + 2 = 11,5 → 23 medias), 1 de 5 estrellas.
+	// Álbumes: 1 voto de 5. Artistas: ninguno.
+	store.stats = sqlc.GetPublicProfileRow{
+		SongRatings: 3, SongHalves: 23, SongFiveStar: 1,
+		AlbumRatings: 1, AlbumHalves: 10, AlbumFiveStar: 1,
+	}
+	p, err := NewSocialService(store).Profile(context.Background(), uuid.New(), "votante")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RatingsCount != 4 || p.FiveStarCount != 2 || p.AverageScore == nil || *p.AverageScore != 4.13 {
+		t.Errorf("totales: %+v (promedio %v), esperaba 4 votos, 2 de 5 y 4.13", p.RatingSummary, p.AverageScore)
+	}
+	if s := p.RatingsByType.Song; s.RatingsCount != 3 || *s.AverageScore != 3.83 || s.FiveStarCount != 1 {
+		t.Errorf("canciones: %+v", s)
+	}
+	if a := p.RatingsByType.Artist; a.RatingsCount != 0 || a.AverageScore != nil || a.FiveStarCount != 0 {
+		t.Errorf("artistas sin votos: %+v", a)
+	}
+
+	raw, _ := json.Marshal(p)
+	var body map[string]any
+	_ = json.Unmarshal(raw, &body)
+	byType, _ := body["ratings_by_type"].(map[string]any)
+	artist, _ := byType["artist"].(map[string]any)
+	if body["ratings_count"] != 4.0 || body["average_score"] != 4.13 || body["five_star_count"] != 2.0 ||
+		len(byType) != 3 || artist["average_score"] != nil || artist["ratings_count"] != 0.0 {
+		t.Errorf("JSON inesperado: %s", raw)
+	}
+	if _, ok := artist["average_score"]; !ok {
+		t.Errorf("average_score debe ir como null, no omitirse: %s", raw)
+	}
+}
+
+// Sin votos, average_score es null y los contadores son 0.
+func TestProfileSinCalificaciones(t *testing.T) {
+	store := newFakeSocial()
+	id := uuid.New()
+	store.users[id] = "nuevo"
+	p, err := NewSocialService(store).Profile(context.Background(), uuid.New(), id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(p)
+	if !strings.Contains(string(raw), `"ratings_count":0,"average_score":null,"five_star_count":0`) {
+		t.Errorf("JSON sin votos: %s", raw)
 	}
 }

@@ -370,6 +370,14 @@ type UserPreference struct {
 	UpdatedAt               time.Time `json:"updated_at"`
 }
 
+type UserRatingStat struct {
+	UserID        uuid.UUID `json:"user_id"`
+	TargetType    string    `json:"target_type"`
+	RatingsCount  int32     `json:"ratings_count"`
+	ScoreHalves   int64     `json:"score_halves"`
+	FiveStarCount int32     `json:"five_star_count"`
+}
+
 type UserSuggestion struct {
 	UserID          uuid.UUID       `json:"user_id"`
 	SuggestedID     uuid.UUID       `json:"suggested_id"`
