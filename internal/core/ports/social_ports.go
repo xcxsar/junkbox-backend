@@ -15,6 +15,12 @@ type FeedStore interface {
 	ListFollowingFeed(ctx context.Context, arg sqlc.ListFollowingFeedParams) ([]sqlc.ListFollowingFeedRow, error)
 	// ListSavedReviews es el listado de guardados del usuario (REV-01).
 	ListSavedReviews(ctx context.Context, arg sqlc.ListSavedReviewsParams) ([]sqlc.ListSavedReviewsRow, error)
+	// ResolveUserID, ListUserReviews y CountUserReviews sirven a las reseñas
+	// de un usuario (PROF-01). ResolveUserID devuelve sql.ErrNoRows si no
+	// existe.
+	ResolveUserID(ctx context.Context, arg sqlc.ResolveUserIDParams) (uuid.UUID, error)
+	ListUserReviews(ctx context.Context, arg sqlc.ListUserReviewsParams) ([]sqlc.ListUserReviewsRow, error)
+	CountUserReviews(ctx context.Context, arg sqlc.CountUserReviewsParams) (int64, error)
 }
 
 // SocialStore son las queries de seguidores y Me gusta.

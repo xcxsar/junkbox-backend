@@ -3890,3 +3890,31 @@ WebP no se codifica: en Go puro solo se puede leer, y la imagen se compila con `
   - Un archivo de 9,3 MB → `413`; un HEIC chico → `400`; sin token → `401`.
   - `PATCH avatar_url: null` → robot, y la foto subida → `404`.
   - La sexta subida seguida → `429` con `Retry-After`.
+
+## 28. PROF-01: Reseñas de un Usuario
+
+`GET /users/{id}/reviews` lista las reseñas de un usuario para la pestaña "Mis Reseñas" del perfil, con la misma tarjeta del feed. Contrato en el README (endpoint 25.1) y decisiones en [`docs/solicitudes.md` (PROF-01)](docs/solicitudes.md).
+
+- **Queries (`feed.sql`):**
+  - `ListUserReviews` devuelve las mismas columnas que `ListFollowingFeed`, filtradas por `user_id` y con keyset sobre `(created_at, id)`. Usa `idx_reviews_user_created`, que ya existía, así que no hubo migración.
+  - `target_type` es un `sqlc.narg` que se compara con `song_id`, `album_id` o `artist_id IS NOT NULL`.
+  - `CountUserReviews` aplica el mismo filtro.
+  - `ResolveUserID` (UUID o username) evita los conteos de `GetPublicProfile`.
+- **Servicio (`FeedService.UserReviews`):**
+  - Valida `limit` (`pageLimit`) y `target_type`.
+  - Interpreta `{id}` con `parseUserRef`, que ahora comparte con `SocialService.Profile`.
+  - Resuelve el usuario (`404` si no existe).
+  - El cursor tiene el scope `user-reviews:<id>:<filtro>`, así que uno de otro usuario o de otro filtro da `400`.
+  - Las filas se convierten a `ListReviewsByTargetRow`, que tiene los mismos campos, y pasan por `FeedService.reviews`, que adjunta `target.summary`.
+- **Respuesta:** `UserReviewsPage { user_id, target_type, limit, total, next_cursor, reviews }`.
+- **Handler y ruta:** `SocialHandler.UserReviews` está en el grupo protegido, junto a `/followers` y `/following`.
+
+**Verificación:**
+- **Unitarias:**
+  - `TestUserReviews`: por username y por UUID, paginación, filtro en las dos consultas, cursor de otro filtro o de otro usuario, `404`, `400` y lista vacía.
+  - `TestUserReviewsHTTP` y la ruta en `TestRutasSocialesRequierenBearer`.
+- **Contra PostgreSQL:** `TestUserReviewsContraPostgres` cubre el orden, el cursor, los filtros, los totales, los campos sociales, la calificación del autor y `ResolveUserID`. `EXPLAIN` confirma que usa `idx_reviews_user_created`.
+- **Prueba manual con los datos de seed:**
+  - `limit=1` dio `total: 2` y un cursor, y la segunda página trajo la más antigua.
+  - `target_type=album` dio una lista vacía con `total: 0`.
+  - El cursor con otro filtro dio `400`, un usuario inexistente `404` y sin token `401`.

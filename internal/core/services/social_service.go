@@ -65,17 +65,26 @@ func (s *SocialService) SearchUsers(ctx context.Context, viewerID uuid.UUID, que
 	return out, nil
 }
 
+// parseUserRef interpreta el {id} de /users/{id}: un UUID o un username
+// (el otro valor queda vacío).
+func parseUserRef(user string) (uuid.UUID, string, error) {
+	if id, err := uuid.Parse(user); err == nil {
+		return id, "", nil
+	}
+	if usernamePattern.MatchString(user) {
+		return uuid.Nil, user, nil
+	}
+	return uuid.Nil, "", domain.NewValidationError("id debe ser un UUID o un username")
+}
+
 // Profile devuelve el perfil público de un usuario (UUID o username) visto
 // por viewerID.
 func (s *SocialService) Profile(ctx context.Context, viewerID uuid.UUID, user string) (*domain.PublicProfile, error) {
-	arg := sqlc.GetPublicProfileParams{ViewerID: viewerID}
-	if id, err := uuid.Parse(user); err == nil {
-		arg.ID = id
-	} else if usernamePattern.MatchString(user) {
-		arg.Username = user
-	} else {
-		return nil, domain.NewValidationError("id debe ser un UUID o un username")
+	id, username, err := parseUserRef(user)
+	if err != nil {
+		return nil, err
 	}
+	arg := sqlc.GetPublicProfileParams{ViewerID: viewerID, ID: id, Username: username}
 	r, err := s.store.GetPublicProfile(ctx, arg)
 	if err != nil {
 		return nil, notFoundOr(err, "social: obtener perfil")

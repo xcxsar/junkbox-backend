@@ -53,6 +53,8 @@ type Querier interface {
 	// CountUserCatalogSyncJobsSince cuenta las sincronizaciones manuales del
 	// usuario desde since y devuelve la más antigua (para Retry-After).
 	CountUserCatalogSyncJobsSince(ctx context.Context, arg CountUserCatalogSyncJobsSinceParams) (CountUserCatalogSyncJobsSinceRow, error)
+	// CountUserReviews: total de ListUserReviews con el mismo filtro.
+	CountUserReviews(ctx context.Context, arg CountUserReviewsParams) (int64, error)
 	// Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
 	// raíz y las respuestas siempre cuelgan de un raíz. Un raíz borrado con
 	// respuestas queda con deleted_at y content NULL; si además se eliminó la
@@ -287,6 +289,10 @@ type Querier interface {
 	// Las canciones importadas de Spotify no traen popularity (Development
 	// Mode): quedan después, por año y en orden del álbum.
 	ListTracksByArtist(ctx context.Context, arg ListTracksByArtistParams) ([]ListTracksByArtistRow, error)
+	// ListUserReviews: reseñas de user_id (PROF-01), de la publicada más
+	// recientemente a la más antigua (idx_reviews_user_created). target_type
+	// (song | album | artist) es opcional: NULL = todas.
+	ListUserReviews(ctx context.Context, arg ListUserReviewsParams) ([]ListUserReviewsRow, error)
 	// --- Borrado (postgres.CommentRemover, dentro de una transacción) ---
 	// LockComment bloquea el comentario: una respuesta nueva toma FOR KEY SHARE
 	// sobre su raíz y espera a que termine el borrado.
@@ -345,6 +351,9 @@ type Querier interface {
 	// RequeueRunningCatalogSyncJobs devuelve a la cola las que quedaron en
 	// curso cuando se detuvo el servidor.
 	RequeueRunningCatalogSyncJobs(ctx context.Context) (int64, error)
+	// ResolveUserID: id del usuario por UUID o username (el otro va vacío:
+	// uuid.Nil / '').
+	ResolveUserID(ctx context.Context, arg ResolveUserIDParams) (uuid.UUID, error)
 	ReviewExists(ctx context.Context, id uuid.UUID) (bool, error)
 	RevokeAccessToken(ctx context.Context, arg RevokeAccessTokenParams) error
 	RevokeAllRefreshTokensByUser(ctx context.Context, userID uuid.UUID) error

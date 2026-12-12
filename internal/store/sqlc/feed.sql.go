@@ -13,6 +13,28 @@ import (
 	"github.com/google/uuid"
 )
 
+const countUserReviews = `-- name: CountUserReviews :one
+SELECT count(*) FROM reviews r
+WHERE r.user_id = $1
+  AND ($2::text IS NULL
+       OR ($2::text = 'song' AND r.song_id IS NOT NULL)
+       OR ($2::text = 'album' AND r.album_id IS NOT NULL)
+       OR ($2::text = 'artist' AND r.artist_id IS NOT NULL))
+`
+
+type CountUserReviewsParams struct {
+	UserID     uuid.UUID      `json:"user_id"`
+	TargetType sql.NullString `json:"target_type"`
+}
+
+// CountUserReviews: total de ListUserReviews con el mismo filtro.
+func (q *Queries) CountUserReviews(ctx context.Context, arg CountUserReviewsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUserReviews, arg.UserID, arg.TargetType)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const listFollowingFeed = `-- name: ListFollowingFeed :many
 SELECT
     r.id, r.user_id, r.song_id, r.album_id, r.artist_id, r.title, r.content,
@@ -343,4 +365,137 @@ func (q *Queries) ListSavedReviews(ctx context.Context, arg ListSavedReviewsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUserReviews = `-- name: ListUserReviews :many
+SELECT
+    r.id, r.user_id, r.song_id, r.album_id, r.artist_id, r.title, r.content,
+    r.likes_count, r.created_at, r.updated_at,
+    u.username AS author_username,
+    u.display_name AS author_display_name,
+    u.avatar_url AS author_avatar_url,
+    rat.score AS rating_score,
+    r.comments_count, r.popularity_score,
+    EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
+    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
+FROM reviews r
+JOIN users u ON u.id = r.user_id
+LEFT JOIN ratings rat ON rat.user_id = r.user_id
+    AND (rat.song_id = r.song_id OR rat.album_id = r.album_id OR rat.artist_id = r.artist_id)
+WHERE r.user_id = $2
+  AND ($3::text IS NULL
+       OR ($3::text = 'song' AND r.song_id IS NOT NULL)
+       OR ($3::text = 'album' AND r.album_id IS NOT NULL)
+       OR ($3::text = 'artist' AND r.artist_id IS NOT NULL))
+  AND (
+    $4::uuid IS NULL
+    OR (r.created_at, r.id) < ($5::timestamptz, $4::uuid)
+  )
+ORDER BY r.created_at DESC, r.id DESC
+LIMIT $6::int
+`
+
+type ListUserReviewsParams struct {
+	ViewerID        uuid.UUID      `json:"viewer_id"`
+	UserID          uuid.UUID      `json:"user_id"`
+	TargetType      sql.NullString `json:"target_type"`
+	CursorID        *uuid.UUID     `json:"cursor_id"`
+	CursorCreatedAt sql.NullTime   `json:"cursor_created_at"`
+	MaxResults      int32          `json:"max_results"`
+}
+
+type ListUserReviewsRow struct {
+	ID                uuid.UUID      `json:"id"`
+	UserID            uuid.UUID      `json:"user_id"`
+	SongID            sql.NullInt32  `json:"song_id"`
+	AlbumID           *uuid.UUID     `json:"album_id"`
+	ArtistID          *uuid.UUID     `json:"artist_id"`
+	Title             sql.NullString `json:"title"`
+	Content           string         `json:"content"`
+	LikesCount        int32          `json:"likes_count"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	AuthorUsername    string         `json:"author_username"`
+	AuthorDisplayName string         `json:"author_display_name"`
+	AuthorAvatarUrl   string         `json:"author_avatar_url"`
+	RatingScore       *float64       `json:"rating_score"`
+	CommentsCount     int32          `json:"comments_count"`
+	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	LikedByMe         bool           `json:"liked_by_me"`
+	SavedByMe         bool           `json:"saved_by_me"`
+	FollowingAuthor   bool           `json:"following_author"`
+}
+
+// ListUserReviews: reseñas de user_id (PROF-01), de la publicada más
+// recientemente a la más antigua (idx_reviews_user_created). target_type
+// (song | album | artist) es opcional: NULL = todas.
+func (q *Queries) ListUserReviews(ctx context.Context, arg ListUserReviewsParams) ([]ListUserReviewsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUserReviews,
+		arg.ViewerID,
+		arg.UserID,
+		arg.TargetType,
+		arg.CursorID,
+		arg.CursorCreatedAt,
+		arg.MaxResults,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserReviewsRow
+	for rows.Next() {
+		var i ListUserReviewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SongID,
+			&i.AlbumID,
+			&i.ArtistID,
+			&i.Title,
+			&i.Content,
+			&i.LikesCount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AuthorUsername,
+			&i.AuthorDisplayName,
+			&i.AuthorAvatarUrl,
+			&i.RatingScore,
+			&i.CommentsCount,
+			&i.PopularityScore,
+			&i.LikedByMe,
+			&i.SavedByMe,
+			&i.FollowingAuthor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resolveUserID = `-- name: ResolveUserID :one
+SELECT id FROM users
+WHERE id = $1::uuid OR username = $2::text
+LIMIT 1
+`
+
+type ResolveUserIDParams struct {
+	ID       uuid.UUID `json:"id"`
+	Username string    `json:"username"`
+}
+
+// ResolveUserID: id del usuario por UUID o username (el otro va vacío:
+// uuid.Nil / ”).
+func (q *Queries) ResolveUserID(ctx context.Context, arg ResolveUserIDParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, resolveUserID, arg.ID, arg.Username)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

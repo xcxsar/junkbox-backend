@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -21,6 +22,30 @@ type fakeFeed struct {
 	lastFollowing sqlc.ListFollowingFeedParams
 	saved         []sqlc.ListSavedReviewsRow
 	lastSaved     sqlc.ListSavedReviewsParams
+	// PROF-01: usuarios por username y reseñas por usuario.
+	usernames map[string]uuid.UUID
+	byUser    map[uuid.UUID][]sqlc.ListUserReviewsRow
+	lastUser  sqlc.ListUserReviewsParams
+	lastCount sqlc.CountUserReviewsParams
+}
+
+func (f *fakeFeed) ResolveUserID(_ context.Context, arg sqlc.ResolveUserIDParams) (uuid.UUID, error) {
+	for name, id := range f.usernames {
+		if id == arg.ID || name == arg.Username {
+			return id, nil
+		}
+	}
+	return uuid.Nil, sql.ErrNoRows
+}
+
+func (f *fakeFeed) ListUserReviews(_ context.Context, arg sqlc.ListUserReviewsParams) ([]sqlc.ListUserReviewsRow, error) {
+	f.lastUser = arg
+	return f.byUser[arg.UserID], nil
+}
+
+func (f *fakeFeed) CountUserReviews(_ context.Context, arg sqlc.CountUserReviewsParams) (int64, error) {
+	f.lastCount = arg
+	return int64(len(f.byUser[arg.UserID])) + 10, nil
 }
 
 func (f *fakeFeed) ListSavedReviews(_ context.Context, arg sqlc.ListSavedReviewsParams) ([]sqlc.ListSavedReviewsRow, error) {
@@ -220,5 +245,87 @@ func TestSavedValidaCursorYLimit(t *testing.T) {
 	page, err := svc.Saved(ctx, uuid.New(), "", 0)
 	if err != nil || page.Limit != DefaultPageLimit || page.Reviews == nil || len(page.Reviews) != 0 {
 		t.Errorf("sin guardados: %+v %v", page, err)
+	}
+}
+
+// PROF-01: reseñas de un usuario.
+func TestUserReviews(t *testing.T) {
+	author, viewer := uuid.New(), uuid.New()
+	now := time.Now()
+	row := func(at time.Time) sqlc.ListUserReviewsRow {
+		r := sqlc.ListUserReviewsRow{ID: uuid.New(), UserID: author, Content: "Muy buena.", CreatedAt: at, AuthorUsername: "autor", LikedByMe: true}
+		r.SongID.Int32, r.SongID.Valid = 7, true
+		return r
+	}
+	store := &fakeFeed{
+		usernames: map[string]uuid.UUID{"autor": author},
+		byUser:    map[uuid.UUID][]sqlc.ListUserReviewsRow{author: {row(now), row(now.Add(-time.Hour)), row(now.Add(-2 * time.Hour))}},
+	}
+	summaries := &fakeSummarizer{}
+	svc := NewFeedService(store, summaries, "")
+	ctx := context.Background()
+
+	// Por username, con limit 2: hay otra página.
+	page, err := svc.UserReviews(ctx, viewer, "autor", "", "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.UserID != author || page.Limit != 2 || page.Total != 13 || page.TargetType != nil || len(page.Reviews) != 2 || page.NextCursor == nil {
+		t.Fatalf("página inesperada: %+v", page)
+	}
+	if store.lastUser.ViewerID != viewer || store.lastUser.MaxResults != 3 || store.lastUser.TargetType.Valid || store.lastCount.TargetType.Valid {
+		t.Fatalf("parámetros: %+v / %+v", store.lastUser, store.lastCount)
+	}
+	if r := page.Reviews[0]; !r.LikedByMe || r.Target.Type != domain.TargetSong || r.Target.Summary == nil {
+		t.Errorf("la reseña debía traer los campos sociales y el resumen: %+v", r)
+	}
+
+	// Segunda página por UUID: el cursor apunta a la última entregada.
+	if _, err := svc.UserReviews(ctx, viewer, author.String(), "", *page.NextCursor, 2); err != nil {
+		t.Fatal(err)
+	}
+	if second := store.byUser[author][1]; store.lastUser.CursorID == nil || *store.lastUser.CursorID != second.ID {
+		t.Errorf("cursor: %+v", store.lastUser)
+	}
+
+	// Con filtro: se pasa a las dos consultas, sale en la respuesta y el
+	// cursor de antes (sin filtro) ya no sirve.
+	page, err = svc.UserReviews(ctx, viewer, "autor", domain.TargetAlbum, "", 0)
+	if err != nil || page.TargetType == nil || *page.TargetType != "album" || page.Limit != DefaultPageLimit {
+		t.Fatalf("con filtro: %+v, %v", page, err)
+	}
+	if store.lastUser.TargetType.String != "album" || store.lastCount.TargetType.String != "album" {
+		t.Errorf("el filtro no llegó a las consultas: %+v / %+v", store.lastUser, store.lastCount)
+	}
+	first, _ := svc.UserReviews(ctx, viewer, "autor", "", "", 1)
+	var verr *domain.ValidationError
+	if _, err := svc.UserReviews(ctx, viewer, "autor", domain.TargetAlbum, *first.NextCursor, 1); !errors.As(err, &verr) {
+		t.Errorf("cursor de otro filtro: %v, esperaba 400", err)
+	}
+
+	// Errores.
+	other := uuid.New()
+	store.usernames["otro"] = other
+	if _, err := svc.UserReviews(ctx, viewer, "otro", "", *first.NextCursor, 1); !errors.As(err, &verr) {
+		t.Errorf("cursor de otro usuario: %v", err)
+	}
+	if _, err := svc.UserReviews(ctx, viewer, "nadie", "", "", 0); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("usuario inexistente: %v", err)
+	}
+	for name, call := range map[string]func() error{
+		"id inválido":     func() error { _, err := svc.UserReviews(ctx, viewer, "a b", "", "", 0); return err },
+		"target_type":     func() error { _, err := svc.UserReviews(ctx, viewer, "autor", "track", "", 0); return err },
+		"limit":           func() error { _, err := svc.UserReviews(ctx, viewer, "autor", "", "", 51); return err },
+		"cursor corrupto": func() error { _, err := svc.UserReviews(ctx, viewer, "autor", "", "xyz", 0); return err },
+	} {
+		if err := call(); !errors.As(err, &verr) {
+			t.Errorf("%s: %v, esperaba 400", name, err)
+		}
+	}
+
+	// Sin reseñas: lista vacía, no null.
+	empty, err := svc.UserReviews(ctx, viewer, "otro", "", "", 0)
+	if err != nil || empty.Reviews == nil || len(empty.Reviews) != 0 || empty.NextCursor != nil {
+		t.Errorf("sin reseñas: %+v, %v", empty, err)
 	}
 }

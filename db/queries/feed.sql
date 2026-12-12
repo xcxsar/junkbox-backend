@@ -87,3 +87,50 @@ WHERE s.user_id = sqlc.arg(viewer_id)
   )
 ORDER BY s.created_at DESC, s.review_id DESC
 LIMIT sqlc.arg(max_results)::int;
+
+-- ListUserReviews: reseñas de user_id (PROF-01), de la publicada más
+-- recientemente a la más antigua (idx_reviews_user_created). target_type
+-- (song | album | artist) es opcional: NULL = todas.
+-- name: ListUserReviews :many
+SELECT
+    r.id, r.user_id, r.song_id, r.album_id, r.artist_id, r.title, r.content,
+    r.likes_count, r.created_at, r.updated_at,
+    u.username AS author_username,
+    u.display_name AS author_display_name,
+    u.avatar_url AS author_avatar_url,
+    rat.score AS rating_score,
+    r.comments_count, r.popularity_score,
+    EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
+    EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
+    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author
+FROM reviews r
+JOIN users u ON u.id = r.user_id
+LEFT JOIN ratings rat ON rat.user_id = r.user_id
+    AND (rat.song_id = r.song_id OR rat.album_id = r.album_id OR rat.artist_id = r.artist_id)
+WHERE r.user_id = sqlc.arg(user_id)
+  AND (sqlc.narg(target_type)::text IS NULL
+       OR (sqlc.narg(target_type)::text = 'song' AND r.song_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'album' AND r.album_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'artist' AND r.artist_id IS NOT NULL))
+  AND (
+    sqlc.narg(cursor_id)::uuid IS NULL
+    OR (r.created_at, r.id) < (sqlc.narg(cursor_created_at)::timestamptz, sqlc.narg(cursor_id)::uuid)
+  )
+ORDER BY r.created_at DESC, r.id DESC
+LIMIT sqlc.arg(max_results)::int;
+
+-- CountUserReviews: total de ListUserReviews con el mismo filtro.
+-- name: CountUserReviews :one
+SELECT count(*) FROM reviews r
+WHERE r.user_id = sqlc.arg(user_id)
+  AND (sqlc.narg(target_type)::text IS NULL
+       OR (sqlc.narg(target_type)::text = 'song' AND r.song_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'album' AND r.album_id IS NOT NULL)
+       OR (sqlc.narg(target_type)::text = 'artist' AND r.artist_id IS NOT NULL));
+
+-- ResolveUserID: id del usuario por UUID o username (el otro va vacío:
+-- uuid.Nil / '').
+-- name: ResolveUserID :one
+SELECT id FROM users
+WHERE id = sqlc.arg(id)::uuid OR username = sqlc.arg(username)::text
+LIMIT 1;

@@ -383,6 +383,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
 | `GET` | `/api/v1/users/{id}/followers` | Bearer | Seguidores de un usuario, con cursor |
 | `GET` | `/api/v1/users/{id}/following` | Bearer | Usuarios que sigue, con cursor |
+| `GET` | `/api/v1/users/{id}/reviews` | Bearer | Reseñas del usuario, de la más reciente a la más antigua, con cursor y filtro por tipo |
 | `POST` | `/api/v1/reviews/{id}/like` | Bearer | Dar Me gusta a una reseña |
 | `DELETE` | `/api/v1/reviews/{id}/like` | Bearer | Quitar el Me gusta |
 | `POST` | `/api/v1/reviews/{id}/save` | Bearer | Guardar una reseña (privado) |
@@ -1382,6 +1383,37 @@ Listas (`GET /users/{id}/followers`):
 ```
 
 `followed_by_me` es si tú sigues a cada usuario de la lista.
+
+#### 25.1. Reseñas de un Usuario (`GET /api/v1/users/{id}/reviews?target_type=&limit=&cursor=`)
+Reseñas que publicó el usuario (UUID o username), de la publicada más recientemente a la más antigua (PROF-01). Editar una reseña no cambia su posición. Cada reseña es el mismo `Review` del feed (endpoint 24): `target.summary`, `rating_score` del autor y los campos sociales de quien pide (`liked_by_me`, `saved_by_me`, `following_author`).
+
+**Parámetros:**
+- `target_type` (opcional): `song`, `album` o `artist`. Sin él, todas.
+- `limit` (1–50, default 20) y `cursor` (el `next_cursor` de la página anterior). El cursor va ligado al usuario y al filtro: usarlo con otro responde `400`.
+
+```bash
+curl -s "http://localhost:8080/api/v1/users/cesar_beltran/reviews?limit=20" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+**Respuesta (`200 OK`):**
+```json
+{
+  "user_id": "b1000000-0000-0000-0000-000000000001",
+  "target_type": null,
+  "limit": 20,
+  "total": 2,
+  "next_cursor": null,
+  "reviews": [ { "id": "…", "target": { "type": "song", "id": "…", "summary": { "…": "…" } }, "…": "…" } ]
+}
+```
+
+`total` cuenta las reseñas del usuario con el filtro aplicado. Sin filtro, coincide con `reviews_count` de `GET /users/{id}`.
+
+**Errores:**
+- `400`: `limit`, `cursor` o `target_type` inválidos, o un `{id}` que no es un UUID ni un username válido.
+- `401`: sin token.
+- `404`: el usuario no existe.
 
 ---
 

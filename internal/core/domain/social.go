@@ -86,6 +86,18 @@ type SaveResult struct {
 
 // SavedReviewsPage es una página de GET /users/me/saved-reviews, del
 // guardado más reciente al más antiguo. NextCursor es nil en la última.
+// UserReviewsPage es la respuesta de GET /users/{id}/reviews (PROF-01).
+// TargetType es el filtro aplicado (nil = todas) y Total, cuántas reseñas
+// del usuario cumplen ese filtro.
+type UserReviewsPage struct {
+	UserID     uuid.UUID `json:"user_id"`
+	TargetType *string   `json:"target_type"`
+	Limit      int       `json:"limit"`
+	Total      int64     `json:"total"`
+	NextCursor *string   `json:"next_cursor"`
+	Reviews    []Review  `json:"reviews"`
+}
+
 type SavedReviewsPage struct {
 	Limit      int      `json:"limit"`
 	NextCursor *string  `json:"next_cursor"`

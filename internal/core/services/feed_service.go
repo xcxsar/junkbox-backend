@@ -187,6 +187,66 @@ func (s *FeedService) Saved(ctx context.Context, viewerID uuid.UUID, rawCursor s
 	return out, nil
 }
 
+// UserReviews devuelve una página de las reseñas de un usuario (UUID o
+// username), de la publicada más recientemente a la más antigua (PROF-01),
+// con los campos sociales de viewerID. targetType ("" = todas, o song,
+// album, artist) filtra por tipo de objetivo; el cursor va ligado al usuario
+// y al filtro. Usuario inexistente → domain.ErrNotFound. limit = 0 usa
+// DefaultPageLimit.
+func (s *FeedService) UserReviews(ctx context.Context, viewerID uuid.UUID, user, targetType, rawCursor string, limit int) (*domain.UserReviewsPage, error) {
+	limit, err := pageLimit(limit)
+	if err != nil {
+		return nil, err
+	}
+	filter := sql.NullString{String: targetType, Valid: targetType != ""}
+	switch targetType {
+	case "", domain.TargetSong, domain.TargetAlbum, domain.TargetArtist:
+	default:
+		return nil, domain.NewValidationError("target_type debe ser song, album o artist")
+	}
+	id, username, err := parseUserRef(user)
+	if err != nil {
+		return nil, err
+	}
+	userID, err := s.store.ResolveUserID(ctx, sqlc.ResolveUserIDParams{ID: id, Username: username})
+	if err != nil {
+		return nil, notFoundOr(err, "feed: resolver usuario")
+	}
+	scope := "user-reviews:" + userID.String() + ":" + targetType
+	cur, err := decodeCursor(rawCursor, scope)
+	if err != nil {
+		return nil, err
+	}
+
+	arg := sqlc.ListUserReviewsParams{ViewerID: viewerID, UserID: userID, TargetType: filter, MaxResults: int32(limit + 1)}
+	arg.CursorID, arg.CursorCreatedAt = cur.args()
+	rows, err := s.store.ListUserReviews(ctx, arg)
+	if err != nil {
+		return nil, fmt.Errorf("feed: listar reseñas del usuario: %w", err)
+	}
+	total, err := s.store.CountUserReviews(ctx, sqlc.CountUserReviewsParams{UserID: userID, TargetType: filter})
+	if err != nil {
+		return nil, fmt.Errorf("feed: contar reseñas del usuario: %w", err)
+	}
+	page := make([]sqlc.ListReviewsByTargetRow, len(rows))
+	for i, r := range rows {
+		page[i] = sqlc.ListReviewsByTargetRow(r)
+	}
+
+	out := &domain.UserReviewsPage{UserID: userID, Limit: limit, Total: total}
+	if targetType != "" {
+		out.TargetType = &targetType
+	}
+	page, last := trimPage(page, limit)
+	if last != nil {
+		out.NextCursor = keysetCursor{Scope: scope, CreatedAt: last.CreatedAt, ID: last.ID}.encode()
+	}
+	if out.Reviews, err = s.reviews(ctx, page); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // trimPage recorta la fila de más que se pidió para saber si hay otra
 // página. last es la última fila entregada si la hay (nil: no hay más).
 func trimPage(rows []sqlc.ListReviewsByTargetRow, limit int) ([]sqlc.ListReviewsByTargetRow, *sqlc.ListReviewsByTargetRow) {

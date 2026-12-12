@@ -1469,6 +1469,75 @@ Formato completo en el README (endpoint 41).
 
 ---
 
+### PROF-01 · Listar las reseñas de un usuario
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+`GET /api/v1/users/{id}/reviews?limit=&cursor=` (Bearer; `{id}` es UUID o username), de la más reciente a la más antigua. Debía responder `200 { user_id, limit, next_cursor, reviews: [Review] }` con el mismo `Review` del feed, para llenar la pestaña "Mis Reseñas" reutilizando su tarjeta. Errores: `400` (limit o cursor), `401` y `404`.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Orden | Fecha de publicación (`created_at`): editar no reordena y el cursor es estable | Última edición (`updated_at`): una edición movería la reseña entre páginas |
+| Filtro por tipo | `?target_type=song\|album\|artist` opcional, para sub-pestañas | Sin filtro |
+| Total | `total` en la respuesta, con el filtro aplicado | Tomarlo de `reviews_count` del perfil |
+| Alias `me` | No: se usa el id o el username propio (de `/auth/me`) | Aceptar `me` solo aquí (inconsistente con `/users/{id}`) |
+
+Además:
+
+- **Eco del filtro:** la respuesta incluye `target_type` (`null` sin filtro).
+- **Cursor:** va ligado al usuario y al filtro, como en `/followers`.
+- **Sin migración:** el índice `(user_id, created_at DESC, id DESC)` ya existía.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 25.1).
+
+`GET /api/v1/users/{id}/reviews?target_type=&limit=&cursor=`
+
+```json
+{
+  "user_id": "b1000000-0000-0000-0000-000000000001",
+  "target_type": null,
+  "limit": 20,
+  "total": 2,
+  "next_cursor": null,
+  "reviews": [ "Review, igual que en GET /feed" ]
+}
+```
+
+| Caso | Respuesta |
+|---|---|
+| Usuario existente | `200` (lista vacía si no tiene reseñas) |
+| `limit` fuera de 1–50, `cursor` inválido o de otro listado, `target_type` desconocido, `{id}` mal formado | `400` |
+| Sin token | `401` |
+| El usuario no existe | `404` |
+
+#### Impacto en el frontend
+
+1. La pestaña "Mis Reseñas" pide `/users/{id}/reviews` con el id del perfil abierto (el propio en "Mis Reseñas") y pagina con `next_cursor`.
+2. Reutiliza la tarjeta del feed. El número de la pestaña sale de `total`.
+3. Opcional: sub-pestañas Canciones, Álbumes y Artistas con `target_type`. Al cambiar de sub-pestaña se empieza sin cursor.
+
+#### Pendiente / fuera de alcance
+
+- Las calificaciones sin reseña no aparecen: no son reseñas.
+
+#### Verificación
+
+- `go test ./...`: `TestUserReviews`, `TestUserReviewsHTTP` y la ruta en `TestRutasSocialesRequierenBearer`.
+- `make test-db`: `TestUserReviewsContraPostgres` (orden, cursor, filtro, totales, campos sociales). `EXPLAIN` usa `idx_reviews_user_created`.
+- Prueba manual con los datos de seed:
+  - Paginación con `limit=1`, `total: 2`.
+  - `target_type=album` vacío con `total: 0`.
+  - Cursor con otro filtro → `400`, usuario inexistente → `404`, sin token → `401`.
+
+---
+
 ### SPOT-01 · Enlazar la cuenta de Spotify del usuario
 
 - **Estado:** Resuelta · **Fecha:** 2026-12-09

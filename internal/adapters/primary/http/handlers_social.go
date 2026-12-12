@@ -111,6 +111,27 @@ func (h *SocialHandler) Following(w http.ResponseWriter, r *http.Request) {
 	h.followList(w, r, h.social.Following)
 }
 
+// UserReviews: GET /api/v1/users/{id}/reviews?target_type=&cursor=&limit=
+// (PROF-01). {id} es el UUID o el username.
+func (h *SocialHandler) UserReviews(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	q := r.URL.Query()
+	limit, ok := parseLimit(w, q.Get("limit"), services.MaxPageLimit)
+	if !ok {
+		return
+	}
+	page, err := h.feed.UserReviews(r.Context(), claims.UserID, chi.URLParam(r, "id"), q.Get("target_type"), q.Get("cursor"), limit)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 // Like: POST /api/v1/reviews/{id}/like
 func (h *SocialHandler) Like(w http.ResponseWriter, r *http.Request) {
 	h.likeAction(w, r, true)
