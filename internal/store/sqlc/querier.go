@@ -55,8 +55,9 @@ type Querier interface {
 	CountUserCatalogSyncJobsSince(ctx context.Context, arg CountUserCatalogSyncJobsSinceParams) (CountUserCatalogSyncJobsSinceRow, error)
 	// Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
 	// raíz y las respuestas siempre cuelgan de un raíz. Un raíz borrado con
-	// respuestas queda con deleted_at y content NULL. Se listan del más
-	// antiguo al más nuevo con keyset sobre (created_at, id).
+	// respuestas queda con deleted_at y content NULL; si además se eliminó la
+	// cuenta de su autor (USER-05), user_id es NULL (de ahí el LEFT JOIN).
+	// Se listan del más antiguo al más nuevo con keyset sobre (created_at, id).
 	CreateComment(ctx context.Context, arg CreateCommentParams) (uuid.UUID, error)
 	// Reseñas (Fase 4). Una por usuario y objetivo; el índice único parcial
 	// rechaza la segunda con 23505. rating_score es el voto actual del autor
@@ -75,6 +76,10 @@ type Querier interface {
 	DeleteEmptyDeletedRoot(ctx context.Context, id uuid.UUID) error
 	DeleteLoginAttempt(ctx context.Context, id uuid.UUID) error
 	DeletePasswordAttempts(ctx context.Context, userID uuid.UUID) error
+	// DeletePendingEmailsForUser quita de la cola los correos sin enviar a su
+	// correo o al nuevo de un cambio pendiente (sus enlaces dejarán de servir),
+	// salvo que la dirección sea de otra cuenta.
+	DeletePendingEmailsForUser(ctx context.Context, userID uuid.UUID) error
 	DeleteRating(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteSpotifyLink(ctx context.Context, userID uuid.UUID) error
@@ -90,6 +95,7 @@ type Querier interface {
 	// (RefreshUserSuggestions), junto con su propio perfil.
 	// --- Perfiles acústicos ---
 	DeleteTasteProfiles(ctx context.Context) error
+	DeleteUser(ctx context.Context, id uuid.UUID) (int64, error)
 	EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) error
 	ExistsUserByEmailOrUsername(ctx context.Context, arg ExistsUserByEmailOrUsernameParams) (bool, error)
 	// Los filtros los usa solo el worker de respaldo: de los IDs que recibió,
@@ -169,6 +175,10 @@ type Querier interface {
 	// vacío (0 / '') para que solo coincida uno de los dos índices.
 	GetTrack(ctx context.Context, arg GetTrackParams) (GetTrackRow, error)
 	GetUserAccessRevocation(ctx context.Context, userID uuid.UUID) (time.Time, error)
+	// GetUserAccessState sirve al middleware: sin filas, el usuario ya no
+	// existe (USER-05: cuenta eliminada) y su token se rechaza; si no,
+	// revoked_before es su corte global (NULL si no tiene).
+	GetUserAccessState(ctx context.Context, id uuid.UUID) (sql.NullTime, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
@@ -180,6 +190,7 @@ type Querier interface {
 	// GetUserReviewIDByTarget devuelve el id de la reseña del usuario sobre un
 	// objetivo (REV-02). Usa los índices únicos parciales (objetivo, user_id).
 	GetUserReviewIDByTarget(ctx context.Context, arg GetUserReviewIDByTargetParams) (uuid.UUID, error)
+	HasSpotifyLink(ctx context.Context, userID uuid.UUID) (bool, error)
 	// InsertCatalogSyncJob encola una sincronización. Sin filas si el artista
 	// ya tiene una activa (en cola o en curso).
 	InsertCatalogSyncJob(ctx context.Context, arg InsertCatalogSyncJobParams) (uuid.UUID, error)
@@ -279,6 +290,14 @@ type Querier interface {
 	// LockComment bloquea el comentario: una respuesta nueva toma FOR KEY SHARE
 	// sobre su raíz y espera a que termine el borrado.
 	LockComment(ctx context.Context, id uuid.UUID) (LockCommentRow, error)
+	// Eliminación de la cuenta (USER-05). Corren en orden dentro de la
+	// transacción de postgres.AccountTx.DeleteAccount. DeleteUser dispara
+	// prepare_user_comments_deletion (sus comentarios) y la cascada borra el
+	// resto; los triggers recalculan promedios y contadores.
+	// LockUserForDeletion bloquea la fila del usuario: una escritura suya que
+	// llegue a la vez (su FK toma FOR KEY SHARE sobre users) espera y, al
+	// confirmarse el borrado, falla.
+	LockUserForDeletion(ctx context.Context, id uuid.UUID) (User, error)
 	MarkAlbumTracksSynced(ctx context.Context, id uuid.UUID) error
 	MarkArtistAlbumsSynced(ctx context.Context, id uuid.UUID) error
 	// Backoff exponencial: retry_base_seconds · 2^intentos.

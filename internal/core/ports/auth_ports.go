@@ -63,6 +63,18 @@ type PasswordChangeTx interface {
 	ChangePassword(ctx context.Context, userID uuid.UUID, newHash string, notify func(sqlc.User) (domain.Email, error)) (time.Time, error)
 }
 
+// AccountDeletionTx elimina la cuenta (USER-05) en una transacción: bloquea
+// al usuario, deja como "comentario eliminado" (sin autor) sus raíces con
+// respuestas de otras personas y borra el resto de sus comentarios, quita
+// de la cola los correos pendientes a su dirección, borra al usuario (la
+// cascada se lleva todo lo suyo, incluidos refresh tokens y el vínculo con
+// Spotify, y los triggers recalculan promedios y contadores) y encola el
+// aviso que construye notify (spotifyLinked: tenía Spotify vinculado).
+// Devuelve domain.ErrNotFound si el usuario ya no existe.
+type AccountDeletionTx interface {
+	DeleteAccount(ctx context.Context, userID uuid.UUID, notify func(u sqlc.User, spotifyLinked bool) (domain.Email, error)) error
+}
+
 // RegistrationTx crea el usuario y registra sus consentimientos
 // (domain.RegistrationConsents con la versión dada) en una sola transacción:
 // no queda una cuenta sin consentimiento guardado.

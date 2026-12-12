@@ -1100,6 +1100,7 @@ Errores de dominio (`internal/core/domain/user.go`): `ErrInvalidCredentials`, `E
    - Valida firma y expiración con `TokenManager.ParseAccess`.
    - **Verificación contra la denylist (`RevocationChecker`):**
      - Rechaza si el `jti` está en `revoked_access_tokens`.
+     - Rechaza si el usuario ya no existe (cuenta eliminada, USER-05; ver §26.4). `GetUserAccessState` lo comprueba en la misma consulta que el corte global.
      - Rechaza si `iat` no es posterior al corte global `user_access_revocations.revoked_before`, truncado a segundos.
      - Como `iat` tiene precisión de segundos, un token emitido en el mismo segundo del corte también se revoca. Así un logout global no deja vivos tokens emitidos justo antes, a costa de que un login en ese mismo segundo deba repetirse.
      - Es fail-closed: si la BD falla, responde 401.
@@ -2843,7 +2844,7 @@ Migración `20261116000010_create_social.sql`:
 |---|---|
 | `follows (follower_id, followee_id, created_at)` | PK `(follower_id, followee_id)`, `CHECK` contra seguirse a sí mismo, índices `(follower_id, created_at DESC, followee_id DESC)` y `(followee_id, created_at DESC, follower_id DESC)` para las listas con keyset |
 | `review_likes (review_id, user_id, created_at)` | PK `(review_id, user_id)`: un Me gusta por usuario |
-| `review_comments` | `parent_id` NULL = raíz. `content` NULL solo si `deleted_at` tiene valor (`CHECK`), 1–1000 caracteres si no. El trigger `check_comment_parent` exige que una respuesta apunte a un raíz de la misma reseña |
+| `review_comments` | `parent_id` NULL = raíz. `content` NULL solo si `deleted_at` tiene valor (`CHECK`), 1–1000 caracteres si no. El trigger `check_comment_parent` exige que una respuesta apunte a un raíz de la misma reseña. `user_id` es `NULL` solo en un raíz eliminado cuyo autor eliminó la cuenta (USER-05, §26.2) |
 | `reviews.comments_count` | Comentarios visibles (raíces y respuestas) |
 | `reviews.popularity_score` | Columna generada `likes_count + 2 * comments_count` |
 | Índices de `reviews` | `(created_at DESC, id DESC)` y `(user_id, created_at DESC, id DESC)` |
@@ -3725,3 +3726,83 @@ El worker (`RefreshTasteProfiles`) solo reconstruye `user_taste_profiles` (`DELE
 - Contra PostgreSQL (`make test-db`): `TestHomeSelectionContraPostgres` y `TestUserSuggestionsContraPostgres`. Migración probada en ambos sentidos.
 - Prueba manual con un usuario temporal (detalle en `docs/solicitudes.md`): primera visita `popular` con `next_refresh_at` del lunes; renovación al calificar la primera canción; lo calificado sale sin recalcular; `daily`, `never` y vencimientos forzados moviendo `computed_at` en la BD; sugerencias calculadas una vez y recalculadas al vencer; `tz` inválida → `400`.
 
+
+## 26. USER-05: Eliminar la Cuenta
+
+`DELETE /users/me` elimina la cuenta de forma inmediata y definitiva tras confirmar la contraseña. Contrato en el README (endpoint 40) y decisiones en [`docs/solicitudes.md` (USER-05)](docs/solicitudes.md).
+
+### 26.1 Qué cae en cascada y qué no
+
+Casi todo cuelga de `users` con `ON DELETE CASCADE`: reseñas (y con ellas los comentarios, Me gusta y guardados de otras personas), calificaciones, Me gusta, guardados, seguimientos en los dos sentidos, refresh tokens, revocaciones, `spotify_links`, `user_email_tokens`, `password_attempts`, `user_consents`, `user_preferences`, perfiles acústicos, sugerencias (las suyas y las que lo sugieren a otros) y las selecciones de PREF-02. `catalog_sync_jobs.requested_by` pasa a `NULL`.
+
+**Promedios y contadores:** no hace falta código. Los triggers por fila (`apply_rating_delta`, `apply_review_like_delta`, `apply_review_save_delta`, `apply_review_comment_delta`) también se disparan en los borrados en cascada. Si la reseña también se está borrando, su `UPDATE` no encuentra la fila. Los seguidores se cuentan en vivo.
+
+**Lo que no se borra:**
+- `login_attempts` (sin FK): sus filas `user:<uuid>` se quedan hasta la purga de 15 minutos. Ese UUID no se reutiliza, así que ya no afectan a ninguna cuenta, y siguen contando para el límite por IP. Borrarlas permitiría reiniciar ese límite creando y eliminando cuentas.
+- `email_outbox`: el aviso de eliminación y los correos ya enviados (no tiene FK).
+
+### 26.2 Comentarios (`20261212000025_account_deletion.sql`)
+
+Con la cascada, sus raíces se llevarían las respuestas de otras personas (`parent_id ON DELETE CASCADE`). Para tratarlos como en `CommentRemover`:
+
+- `review_comments.user_id` admite `NULL`, con FK `ON DELETE SET NULL` y un `CHECK review_comments_author` que solo permite `NULL` en raíces eliminados.
+- El trigger `BEFORE DELETE ON users` (`prepare_user_comments_deletion`):
+  1. bloquea sus raíces (`FOR UPDATE`); una respuesta nueva toma `FOR KEY SHARE` sobre su raíz y espera;
+  2. marca como eliminados sus raíces con respuestas de otras personas;
+  3. borra sus respuestas, y después los raíces ya eliminados que se quedaron sin respuestas;
+  4. borra el resto de sus raíces.
+  Así el `SET NULL` solo alcanza a raíces eliminados.
+- Va en un trigger, y no en la transacción de Go, para que **cualquier** `DELETE FROM users` (las limpiezas de los tests o un borrado a mano) respete el `CHECK`. Sin el trigger, borrar a alguien con comentarios visibles fallaría.
+- `GetComment`, `ListRootComments` y `ListReplies` usan `LEFT JOIN users`. `domain.Comment.Author` pasa a `*ReviewAuthor` y es `nil` sin autor (`commentAuthor`). `CreateComment` usa `sqlc.arg(user_id)::uuid` para que el parámetro siga sin ser nulo.
+- La migración de bajada borra los raíces sin autor (con sus respuestas) antes de volver a `NOT NULL`.
+
+### 26.3 Flujo
+
+`AuthService.DeleteAccount` (`services/account_deletion.go`):
+1. Busca al usuario. Si ya no existe, devuelve `ErrInvalidCredentials` (401).
+2. `checkCurrentPassword` es el mismo helper que `ChangePassword`, con el mismo contador `password_attempts` (5 por hora → `RateLimitError`; fallo → `ErrWrongPassword`, que cuenta como intento).
+3. `AccountDeletionTx.DeleteAccount` (`postgres.AccountTx`), en una transacción:
+   - `LockUserForDeletion` bloquea la fila: una escritura suya que llegue a la vez espera por su FK y falla al confirmarse el borrado.
+   - `HasSpotifyLink` decide si el aviso incluye el enlace a spotify.com/account/apps.
+   - `DeletePendingEmailsForUser` borra los correos sin enviar a su dirección o a la nueva de un cambio pendiente, sin distinguir mayúsculas y salvo que sea de otra cuenta.
+   - `DeleteUser` dispara el trigger y la cascada.
+   - Encola el aviso (`account_deleted.txt/html`).
+   Si el usuario desapareció entre medias, devuelve `ErrNotFound`, que el servicio convierte en 401.
+
+El handler responde `204` sin cuerpo y traduce `ErrWrongPassword` a `403 "contraseña incorrecta"`. No pasa por `writeServiceError`, que lo convierte en 401 para el cambio de contraseña.
+
+### 26.4 Sesiones
+
+- **Access tokens:** el middleware usa `GetUserAccessState` (`users LEFT JOIN user_access_revocations`). Sin fila, el usuario ya no existe y el token se rechaza. Sigue siendo una sola consulta para el corte global, así que los access tokens de todos los dispositivos dejan de servir al instante.
+- **Refresh tokens:** caen en cascada.
+- **Escrituras en curso:** una que pasó el middleware justo antes del borrado falla por la FK hacia `users`. `writeServiceError` traduce un `23503` sobre `*_user_id_fkey` o `follows_follower_id_fkey` (`isDeletedUserFK`) a `401` en lugar de `500`. Los servicios que ya traducen el `23503` a `404` (Me gusta, guardar, seguir, comentar) responden `404` en ese caso límite.
+
+### 26.5 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema | `db/migrations/20261212000025_account_deletion.sql` |
+| Queries | `account_deletion.sql` (nuevo); `revoked_tokens.sql` (`GetUserAccessState`); `comments.sql` (`LEFT JOIN`) |
+| Dominio | `Comment.Author` es `*ReviewAuthor` (`social.go`) |
+| Puerto | `AccountDeletionTx` en `ports/auth_ports.go` |
+| Servicios | `account_deletion.go`; `password_change.go` (`checkCurrentPassword`); `comment_service.go` (`commentAuthor`); `emails.go` y `templates/account_deleted.*` |
+| Adaptadores | `postgres/account_tx.go` (`DeleteAccount`); `handlers_auth.go` (`DeleteAccount`, `isDeletedUserFK`); `dto/auth_dto.go`; `router.go`; `middleware/auth_middleware.go` |
+| Cableado | `cmd/server.go`: `authSvc.SetAccountDeletion(accountTx)` |
+
+### 26.6 Verificación
+
+- **Unitarias:** `account_deletion_test.go` (borrado y aviso, enlace de Spotify, contraseña incorrecta, límite compartido con `ChangePassword`, cuenta ya eliminada), `handlers_account_deletion_test.go` (`400`, `401`, `403`, `204`, `429`, FK → `401`) y el caso "usuario eliminado" de `TestRevocationChecker`.
+- **Contra PostgreSQL (`make test-db`):** `TestDeleteAccountContraPostgres` cubre:
+  - la desaparición de todo lo suyo;
+  - el promedio de la canción y los contadores de una reseña ajena;
+  - los cuatro casos de hilos;
+  - el `CHECK`;
+  - el outbox;
+  - el correo y el username libres;
+  - el segundo borrado (`ErrNotFound`).
+  Migración probada en ambos sentidos.
+- **Prueba manual:**
+  - `400` sin `password`, `403` con una contraseña incorrecta, `204` con la correcta y `401` con el mismo token después.
+  - El correo y el username sirvieron para registrarse otra vez.
+  - Su raíz con respuesta quedó con `author: null`, `likes_count` bajó de 1 a 0, `comments_count` de 2 a 1 y el promedio de la canción volvió a `NULL`.
+  - El aviso quedó en el outbox.

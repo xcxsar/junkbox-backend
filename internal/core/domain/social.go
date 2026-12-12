@@ -93,18 +93,19 @@ type SavedReviewsPage struct {
 }
 
 // Comment es un comentario de una reseña. ParentID es nil en un raíz. Un
-// raíz borrado que aún tiene respuestas sale con Deleted y Content nil.
+// raíz borrado que aún tiene respuestas sale con Deleted y Content nil; si
+// además se eliminó la cuenta de su autor (USER-05), Author es nil.
 // RepliesCount solo aplica a los raíces.
 type Comment struct {
-	ID           uuid.UUID    `json:"id"`
-	ReviewID     uuid.UUID    `json:"review_id"`
-	ParentID     *uuid.UUID   `json:"parent_id"`
-	Author       ReviewAuthor `json:"author"`
-	Content      *string      `json:"content"`
-	Deleted      bool         `json:"deleted"`
-	RepliesCount int64        `json:"replies_count"`
-	CreatedAt    time.Time    `json:"created_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	ID           uuid.UUID     `json:"id"`
+	ReviewID     uuid.UUID     `json:"review_id"`
+	ParentID     *uuid.UUID    `json:"parent_id"`
+	Author       *ReviewAuthor `json:"author"`
+	Content      *string       `json:"content"`
+	Deleted      bool          `json:"deleted"`
+	RepliesCount int64         `json:"replies_count"`
+	CreatedAt    time.Time     `json:"created_at"`
+	UpdatedAt    time.Time     `json:"updated_at"`
 }
 
 // CommentPage es la respuesta de GET /reviews/{id}/comments (ParentID nil)

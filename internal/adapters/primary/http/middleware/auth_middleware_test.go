@@ -111,6 +111,7 @@ func TestAuthMiddlewareErrorRevocacionFailClosed(t *testing.T) {
 type fakeRevocationStore struct {
 	revokedJTI    map[uuid.UUID]bool
 	revokedBefore *time.Time
+	deletedUser   bool
 	err           error
 }
 
@@ -118,11 +119,14 @@ func (f *fakeRevocationStore) IsAccessTokenRevoked(_ context.Context, jti uuid.U
 	return f.revokedJTI[jti], f.err
 }
 
-func (f *fakeRevocationStore) GetUserAccessRevocation(context.Context, uuid.UUID) (time.Time, error) {
-	if f.revokedBefore == nil {
-		return time.Time{}, sql.ErrNoRows
+func (f *fakeRevocationStore) GetUserAccessState(context.Context, uuid.UUID) (sql.NullTime, error) {
+	if f.deletedUser {
+		return sql.NullTime{}, sql.ErrNoRows
 	}
-	return *f.revokedBefore, nil
+	if f.revokedBefore == nil {
+		return sql.NullTime{}, nil
+	}
+	return sql.NullTime{Time: *f.revokedBefore, Valid: true}, nil
 }
 
 func TestRevocationChecker(t *testing.T) {
@@ -147,6 +151,8 @@ func TestRevocationChecker(t *testing.T) {
 		// Mismo segundo: no se sabe si el token es previo al corte → revocado.
 		{"corte en el mismo segundo", &fakeRevocationStore{revokedBefore: &sameSecond}, claims, true, false},
 		{"error de BD", &fakeRevocationStore{err: errors.New("db down")}, claims, false, true},
+		// USER-05: cuenta eliminada con un token aún vigente.
+		{"usuario eliminado", &fakeRevocationStore{deletedUser: true}, claims, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

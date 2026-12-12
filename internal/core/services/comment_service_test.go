@@ -33,7 +33,7 @@ func (f *fakeComments) ReviewExists(_ context.Context, id uuid.UUID) (bool, erro
 func (f *fakeComments) CreateComment(_ context.Context, arg sqlc.CreateCommentParams) (uuid.UUID, error) {
 	id := uuid.New()
 	f.clock = f.clock.Add(time.Second)
-	f.comments[id] = sqlc.GetCommentRow{ID: id, ReviewID: arg.ReviewID, UserID: arg.UserID, ParentID: arg.ParentID, Content: arg.Content, CreatedAt: f.clock}
+	f.comments[id] = sqlc.GetCommentRow{ID: id, ReviewID: arg.ReviewID, UserID: &arg.UserID, ParentID: arg.ParentID, Content: arg.Content, CreatedAt: f.clock}
 	return id, nil
 }
 

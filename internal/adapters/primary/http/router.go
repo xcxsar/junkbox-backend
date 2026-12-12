@@ -93,6 +93,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 			r.Get("/auth/me", opts.Auth.Me)
 			r.Post("/auth/logout", opts.Auth.Logout)
 			r.Post("/auth/password/change", opts.Auth.ChangePassword)
+			// USER-05. Ruta fija: chi la prefiere a /users/{id}.
+			r.Delete("/users/me", opts.Auth.DeleteAccount)
 			if opts.Account != nil {
 				r.Post("/auth/email/verify/resend", opts.Account.ResendVerification)
 			}

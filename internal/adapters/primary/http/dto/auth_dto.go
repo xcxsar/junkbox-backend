@@ -41,6 +41,11 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
+// DeleteAccountRequest es el cuerpo de DELETE /api/v1/users/me (USER-05).
+type DeleteAccountRequest struct {
+	Password string `json:"password"`
+}
+
 // PasswordChangedResponse es la respuesta de POST /auth/password/change: el
 // mensaje y el par de tokens nuevo (las sesiones anteriores quedan
 // cerradas).

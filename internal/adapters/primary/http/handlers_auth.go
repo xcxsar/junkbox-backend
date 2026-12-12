@@ -9,7 +9,10 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/lib/pq"
 
 	"github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/dto"
 	"github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/middleware"
@@ -173,6 +176,35 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto.PasswordChangedResponse{Message: msgPasswordChanged, TokenPair: *pair})
 }
 
+// DeleteAccount: DELETE /api/v1/users/me (requiere AuthMiddleware).
+// Elimina la cuenta tras confirmar la contraseña y responde 204 (USER-05).
+// La contraseña incorrecta es 403, no 401: el cliente trata el 401 como
+// sesión caducada.
+func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
+	claims, ok := middleware.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "no autorizado")
+		return
+	}
+	var req dto.DeleteAccountRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "password es requerido")
+		return
+	}
+	err := h.auth.DeleteAccount(r.Context(), claims, req.Password)
+	switch {
+	case errors.Is(err, domain.ErrWrongPassword):
+		writeError(w, http.StatusForbidden, "contraseña incorrecta")
+	case err != nil:
+		writeServiceError(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // msgReviewExists es el mensaje del 409 de POST /reviews.
 const msgReviewExists = "ya publicaste una reseña para este objetivo; edítala con PUT"
 
@@ -268,10 +300,23 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "hay demasiadas sincronizaciones en cola; vuelve a intentarlo en un minuto")
 	case errors.Is(err, domain.ErrMusicProviderUnavailable):
 		writeError(w, http.StatusBadGateway, "servicio de música no disponible")
+	case isDeletedUserFK(err):
+		writeError(w, http.StatusUnauthorized, "no autorizado")
 	default:
 		log.Printf("error interno: %v", err)
 		writeError(w, http.StatusInternalServerError, "error interno")
 	}
+}
+
+// isDeletedUserFK detecta una escritura del usuario que pasó el middleware
+// justo antes de que se eliminara su cuenta (USER-05): su FK hacia users
+// falla al confirmarse el borrado. Es una sesión que ya no existe → 401.
+func isDeletedUserFK(err error) bool {
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || pqErr.Code != "23503" {
+		return false
+	}
+	return strings.HasSuffix(pqErr.Constraint, "_user_id_fkey") || pqErr.Constraint == "follows_follower_id_fkey"
 }
 
 // --- utilidades de respuesta ---

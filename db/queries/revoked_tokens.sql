@@ -21,3 +21,12 @@ WHERE user_id = $1;
 -- name: PurgeExpiredRevokedTokens :execrows
 DELETE FROM revoked_access_tokens
 WHERE expires_at < NOW();
+
+-- GetUserAccessState sirve al middleware: sin filas, el usuario ya no
+-- existe (USER-05: cuenta eliminada) y su token se rechaza; si no,
+-- revoked_before es su corte global (NULL si no tiene).
+-- name: GetUserAccessState :one
+SELECT r.revoked_before
+FROM users u
+LEFT JOIN user_access_revocations r ON r.user_id = u.id
+WHERE u.id = $1;

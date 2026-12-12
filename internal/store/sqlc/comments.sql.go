@@ -27,7 +27,7 @@ func (q *Queries) CountReplies(ctx context.Context, parentID *uuid.UUID) (int64,
 const createComment = `-- name: CreateComment :one
 
 INSERT INTO review_comments (review_id, user_id, parent_id, content)
-VALUES ($1, $2, $3, $4)
+VALUES ($1, $2::uuid, $3, $4)
 RETURNING id
 `
 
@@ -40,8 +40,9 @@ type CreateCommentParams struct {
 
 // Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
 // raíz y las respuestas siempre cuelgan de un raíz. Un raíz borrado con
-// respuestas queda con deleted_at y content NULL. Se listan del más
-// antiguo al más nuevo con keyset sobre (created_at, id).
+// respuestas queda con deleted_at y content NULL; si además se eliminó la
+// cuenta de su autor (USER-05), user_id es NULL (de ahí el LEFT JOIN).
+// Se listan del más antiguo al más nuevo con keyset sobre (created_at, id).
 func (q *Queries) CreateComment(ctx context.Context, arg CreateCommentParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, createComment,
 		arg.ReviewID,
@@ -88,22 +89,22 @@ SELECT
     u.avatar_url AS author_avatar_url,
     (SELECT count(*) FROM review_comments rp WHERE rp.parent_id = c.id) AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.id = $1
 `
 
 type GetCommentRow struct {
 	ID                uuid.UUID      `json:"id"`
 	ReviewID          uuid.UUID      `json:"review_id"`
-	UserID            uuid.UUID      `json:"user_id"`
+	UserID            *uuid.UUID     `json:"user_id"`
 	ParentID          *uuid.UUID     `json:"parent_id"`
 	Content           sql.NullString `json:"content"`
 	DeletedAt         sql.NullTime   `json:"deleted_at"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
-	AuthorUsername    string         `json:"author_username"`
-	AuthorDisplayName string         `json:"author_display_name"`
-	AuthorAvatarUrl   string         `json:"author_avatar_url"`
+	AuthorUsername    sql.NullString `json:"author_username"`
+	AuthorDisplayName sql.NullString `json:"author_display_name"`
+	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
 	RepliesCount      int64          `json:"replies_count"`
 }
 
@@ -136,7 +137,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     0::bigint AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.parent_id = $1
   AND ($2::uuid IS NULL
        OR (c.created_at, c.id) > ($3::timestamptz, $2::uuid))
@@ -154,15 +155,15 @@ type ListRepliesParams struct {
 type ListRepliesRow struct {
 	ID                uuid.UUID      `json:"id"`
 	ReviewID          uuid.UUID      `json:"review_id"`
-	UserID            uuid.UUID      `json:"user_id"`
+	UserID            *uuid.UUID     `json:"user_id"`
 	ParentID          *uuid.UUID     `json:"parent_id"`
 	Content           sql.NullString `json:"content"`
 	DeletedAt         sql.NullTime   `json:"deleted_at"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
-	AuthorUsername    string         `json:"author_username"`
-	AuthorDisplayName string         `json:"author_display_name"`
-	AuthorAvatarUrl   string         `json:"author_avatar_url"`
+	AuthorUsername    sql.NullString `json:"author_username"`
+	AuthorDisplayName sql.NullString `json:"author_display_name"`
+	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
 	RepliesCount      int64          `json:"replies_count"`
 }
 
@@ -216,7 +217,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     (SELECT count(*) FROM review_comments rp WHERE rp.parent_id = c.id) AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.review_id = $1 AND c.parent_id IS NULL
   AND ($2::uuid IS NULL
        OR (c.created_at, c.id) > ($3::timestamptz, $2::uuid))
@@ -234,15 +235,15 @@ type ListRootCommentsParams struct {
 type ListRootCommentsRow struct {
 	ID                uuid.UUID      `json:"id"`
 	ReviewID          uuid.UUID      `json:"review_id"`
-	UserID            uuid.UUID      `json:"user_id"`
+	UserID            *uuid.UUID     `json:"user_id"`
 	ParentID          *uuid.UUID     `json:"parent_id"`
 	Content           sql.NullString `json:"content"`
 	DeletedAt         sql.NullTime   `json:"deleted_at"`
 	CreatedAt         time.Time      `json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
-	AuthorUsername    string         `json:"author_username"`
-	AuthorDisplayName string         `json:"author_display_name"`
-	AuthorAvatarUrl   string         `json:"author_avatar_url"`
+	AuthorUsername    sql.NullString `json:"author_username"`
+	AuthorDisplayName sql.NullString `json:"author_display_name"`
+	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
 	RepliesCount      int64          `json:"replies_count"`
 }
 

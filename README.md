@@ -374,6 +374,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `POST` | `/api/v1/users/me/email/confirm` | Token del correo | Confirma el cambio de correo y cierra todas las sesiones |
 | `GET` | `/api/v1/users/me/preferences` | Bearer | Preferencias del usuario autenticado (frecuencia de recomendaciones) |
 | `PATCH` | `/api/v1/users/me/preferences` | Bearer | Cambia las preferencias enviadas |
+| `DELETE` | `/api/v1/users/me` | Bearer + contraseña | Elimina la cuenta y todo lo suyo de forma definitiva |
 | `GET` | `/api/v1/users/{id}` | Bearer | Perfil público (UUID o username) con contadores de seguidores |
 | `POST` | `/api/v1/users/{id}/follow` | Bearer | Seguir a un usuario |
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
@@ -1439,6 +1440,7 @@ Hilos de un nivel: un comentario raíz y sus respuestas. Responder a una respues
 - `GET /reviews/{id}/comments`: comentarios raíz, del más antiguo al más nuevo, con `replies_count`.
 - `GET /comments/{id}/replies`: respuestas de un raíz, del más antiguo al más nuevo. Si `{id}` es una respuesta, responde `400`.
 - `PUT /comments/{id}` (cuerpo `content`) devuelve el comentario editado y `DELETE /comments/{id}` devuelve `{ "message": "comentario eliminado" }`. Solo el autor puede hacerlo (`403` si no). Borrar un raíz que tiene respuestas lo deja como **comentario eliminado** (`deleted: true`, `content: null`) para conservar la conversación; si no tiene respuestas, se borra.
+- Si se elimina la cuenta del autor (endpoint 40), sus raíces con respuestas de otras personas quedan igual, como comentario eliminado, pero además con `author: null`. Es el único caso en que `author` es `null`: un raíz eliminado por un autor con cuenta activa sigue mostrando su autor.
 
 Al comentar, responde `400` si `parent_id` no es un UUID, si es de otra reseña o si es un raíz eliminado, y `404` si la reseña o el comentario padre no existen.
 
@@ -1792,6 +1794,36 @@ Borra la vinculación y los tokens guardados. Responde `204 No Content` también
 
 ---
 
+#### 40. Eliminar la Cuenta (`DELETE /api/v1/users/me`)
+Elimina la cuenta del usuario autenticado de forma **inmediata y definitiva** (USER-05), tras confirmar su contraseña. En una sola transacción:
+- borra al usuario y todo lo suyo: reseñas (con los comentarios, Me gusta y guardados que otras personas les pusieron), calificaciones, comentarios, Me gusta, guardados, seguimientos en los dos sentidos, preferencias, consentimientos y sugerencias;
+- en las reseñas de otras personas, sus comentarios se tratan como en `DELETE /comments/{id}`: un raíz suyo con respuestas de otras personas queda como comentario eliminado, con `author: null` (endpoint 27), y el resto se borra;
+- recalcula los promedios de canciones, álbumes y artistas y los contadores de las reseñas afectadas;
+- **cierra todas sus sesiones** (refresh tokens y access tokens, en todos los dispositivos) y borra su vínculo con Spotify;
+- quita de la cola los correos pendientes a su dirección y encola el aviso "Tu cuenta de JunkBox fue eliminada". Si tenía Spotify vinculado, el aviso explica cómo quitar el acceso en [spotify.com/account/apps](https://www.spotify.com/account/apps/), porque Spotify no permite revocarlo.
+
+El correo y el username quedan libres para un registro nuevo.
+
+**Cuerpo de la petición (JSON):**
+- `password` (string, obligatorio): contraseña actual.
+
+```bash
+curl -i -X DELETE http://localhost:8080/api/v1/users/me \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "password": "Password123!" }'
+```
+
+**Respuesta:** `204 No Content`, sin cuerpo. El cliente debe descartar sus tokens: cualquier petición con ellos responde `401`.
+
+**Errores:**
+- `400 Bad Request`: falta `password` o el cuerpo no es válido.
+- `401 Unauthorized`: sin token, con un token inválido o de una cuenta ya eliminada.
+- `403 Forbidden`: `{ "error": "contraseña incorrecta" }`. Es `403` y no `401` para que el cliente no lo confunda con una sesión caducada. Cuenta como intento fallido.
+- `429 Too Many Requests`: 5 contraseñas incorrectas en la última hora. El contador es el mismo que el del cambio de contraseña (endpoint 33). Mientras dure, ni la correcta pasa. Incluye `Retry-After`.
+
+---
+
 ### Formato Estándar de Errores
 
 Todas las respuestas con error devuelven formato JSON uniforme:
@@ -1804,10 +1836,10 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 
 - `400 Bad Request`: parámetros faltantes, JSON malformado (incluidos campos desconocidos) o campos con formato inválido (p. ej. `type` distinto de `track`/`artist`/`album`, `target_type` distinto de `song`/`album`/`artist`, `limit` fuera de 1–50, un `{id}` o `target_id` que no es ni un ID local ni un ID de Spotify, `score` fuera de 0.5–5.0 o que no es múltiplo de 0.5, `content` de reseña fuera de 5–5000 caracteres, o `display_name` vacío o `null`).
 - `401 Unauthorized`: Token ausente, firma expirada, token en denylist, refresh token ya utilizado, contraseña incorrecta al pedir un cambio de correo, contraseña actual incorrecta al cambiarla (`"la contraseña actual es incorrecta"`, que no indica sesión expirada), o token de correo (recuperación, verificación o cambio de correo) inválido, usado o expirado.
-- `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario.
+- `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario, o contraseña incorrecta al eliminar la cuenta (`"contraseña incorrecta"`, endpoint 40).
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
 - `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo (con `review_id`, endpoint 18).
-- `429 Too Many Requests`: demasiados inicios de sesión fallidos (endpoint 3), cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla. Incluye la cabecera `Retry-After` (segundos).
+- `429 Too Many Requests`: demasiados inicios de sesión fallidos (endpoint 3), cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla o al eliminar la cuenta. Incluye la cabecera `Retry-After` (segundos).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).
 

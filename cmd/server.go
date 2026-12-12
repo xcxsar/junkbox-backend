@@ -81,7 +81,9 @@ func runServer(cmd *cobra.Command) {
 		VerifyTTL:   cfg.EmailVerificationTTL,
 	})
 	authSvc.SetVerificationSender(accountSvc)
-	authSvc.SetPasswordChange(postgres.NewAccountTx(db), queries)
+	accountTx := postgres.NewAccountTx(db)
+	authSvc.SetPasswordChange(accountTx, queries)
+	authSvc.SetAccountDeletion(accountTx)
 	authSvc.SetLoginAttempts(queries)
 	outboxWorker := services.NewEmailOutboxWorker(postgres.NewOutboxStore(db), mailer, services.EmailOutboxWorkerConfig{})
 	outboxDone := make(chan struct{})

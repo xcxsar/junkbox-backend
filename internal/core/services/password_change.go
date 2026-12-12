@@ -50,23 +50,8 @@ func (s *AuthService) ChangePassword(ctx context.Context, claims *domain.AccessC
 		return nil, fmt.Errorf("auth: buscar usuario: %w", err)
 	}
 
-	recent, err := s.passwordAttempts.CountRecentPasswordAttempts(ctx, user.ID)
-	if err != nil {
-		return nil, fmt.Errorf("auth: contar intentos: %w", err)
-	}
-	if recent.Attempts >= maxPasswordAttemptsPerHour {
-		// Vuelve a haber un intento cuando el más antiguo sale de la hora.
-		retryAt := recent.Oldest.Add(time.Hour)
-		return nil, &domain.RateLimitError{
-			Msg:     fmt.Sprintf("demasiados intentos con una contraseña incorrecta; inténtalo de nuevo en %s", humanDuration(max(retryAt.Sub(s.now()), time.Minute))),
-			RetryAt: retryAt,
-		}
-	}
-	if err := s.hasher.Compare(user.HashedPassword, []byte(current)); err != nil {
-		if err := s.passwordAttempts.InsertPasswordAttempt(ctx, user.ID); err != nil {
-			return nil, fmt.Errorf("auth: registrar intento: %w", err)
-		}
-		return nil, domain.ErrWrongPassword
+	if err := s.checkCurrentPassword(ctx, user, current); err != nil {
+		return nil, err
 	}
 	if err := validatePassword(next); err != nil {
 		return nil, err
@@ -91,6 +76,33 @@ func (s *AuthService) ChangePassword(ctx context.Context, claims *domain.AccessC
 		return nil, err
 	}
 	return &pair.TokenPair, nil
+}
+
+// checkCurrentPassword confirma la contraseña actual con sesión iniciada
+// (USER-02 y USER-05 comparten el contador). Con maxPasswordAttemptsPerHour
+// fallos en la última hora → *domain.RateLimitError, antes de comparar para
+// no gastar bcrypt; si no coincide → domain.ErrWrongPassword, y cuenta como
+// intento.
+func (s *AuthService) checkCurrentPassword(ctx context.Context, user sqlc.User, current string) error {
+	recent, err := s.passwordAttempts.CountRecentPasswordAttempts(ctx, user.ID)
+	if err != nil {
+		return fmt.Errorf("auth: contar intentos: %w", err)
+	}
+	if recent.Attempts >= maxPasswordAttemptsPerHour {
+		// Vuelve a haber un intento cuando el más antiguo sale de la hora.
+		retryAt := recent.Oldest.Add(time.Hour)
+		return &domain.RateLimitError{
+			Msg:     fmt.Sprintf("demasiados intentos con una contraseña incorrecta; inténtalo de nuevo en %s", humanDuration(max(retryAt.Sub(s.now()), time.Minute))),
+			RetryAt: retryAt,
+		}
+	}
+	if err := s.hasher.Compare(user.HashedPassword, []byte(current)); err != nil {
+		if err := s.passwordAttempts.InsertPasswordAttempt(ctx, user.ID); err != nil {
+			return fmt.Errorf("auth: registrar intento: %w", err)
+		}
+		return domain.ErrWrongPassword
+	}
+	return nil
 }
 
 // waitPastCut espera hasta el segundo siguiente al corte global. El

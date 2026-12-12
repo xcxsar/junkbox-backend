@@ -68,6 +68,9 @@ type AuthService struct {
 	// se configuran con SetPasswordChange.
 	passwordChange   ports.PasswordChangeTx
 	passwordAttempts ports.PasswordAttemptStore
+	// accountDeletion habilita DeleteAccount (USER-05), que comparte
+	// passwordAttempts; se configura con SetAccountDeletion.
+	accountDeletion ports.AccountDeletionTx
 	// loginAttempts limita los intentos de Login (AUTH-07); se configura
 	// con SetLoginAttempts. nil = sin límite.
 	loginAttempts ports.LoginAttemptStore

@@ -155,7 +155,7 @@ func (s *CommentService) Update(ctx context.Context, userID, id uuid.UUID, conte
 	if c.DeletedAt.Valid {
 		return nil, domain.ErrNotFound
 	}
-	if c.UserID != userID {
+	if c.UserID == nil || *c.UserID != userID {
 		return nil, domain.ErrForbidden
 	}
 	n, err := s.store.UpdateComment(ctx, sqlc.UpdateCommentParams{ID: id, Content: sql.NullString{String: content, Valid: true}})
@@ -178,7 +178,7 @@ func (s *CommentService) Delete(ctx context.Context, userID, id uuid.UUID) error
 	if c.DeletedAt.Valid {
 		return domain.ErrNotFound
 	}
-	if c.UserID != userID {
+	if c.UserID == nil || *c.UserID != userID {
 		return domain.ErrForbidden
 	}
 	if _, err := s.remover.RemoveComment(ctx, id); err != nil {
@@ -217,17 +217,26 @@ func commentPage(rows []sqlc.GetCommentRow, reviewID uuid.UUID, parentID *uuid.U
 	return page
 }
 
+// commentAuthor es nil en un raíz eliminado cuya cuenta se eliminó
+// (USER-05).
+func commentAuthor(r sqlc.GetCommentRow) *domain.ReviewAuthor {
+	if r.UserID == nil {
+		return nil
+	}
+	return &domain.ReviewAuthor{
+		ID:          *r.UserID,
+		Username:    r.AuthorUsername.String,
+		DisplayName: r.AuthorDisplayName.String,
+		AvatarURL:   r.AuthorAvatarUrl.String,
+	}
+}
+
 func commentFromRow(r sqlc.GetCommentRow) domain.Comment {
 	return domain.Comment{
-		ID:       r.ID,
-		ReviewID: r.ReviewID,
-		ParentID: r.ParentID,
-		Author: domain.ReviewAuthor{
-			ID:          r.UserID,
-			Username:    r.AuthorUsername,
-			DisplayName: r.AuthorDisplayName,
-			AvatarURL:   r.AuthorAvatarUrl,
-		},
+		ID:           r.ID,
+		ReviewID:     r.ReviewID,
+		ParentID:     r.ParentID,
+		Author:       commentAuthor(r),
 		Content:      stringPtr(r.Content),
 		Deleted:      r.DeletedAt.Valid,
 		RepliesCount: r.RepliesCount,

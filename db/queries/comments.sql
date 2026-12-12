@@ -1,11 +1,12 @@
 -- Comentarios de reseñas (HOME-04). Hilos de un nivel: parent_id NULL es un
 -- raíz y las respuestas siempre cuelgan de un raíz. Un raíz borrado con
--- respuestas queda con deleted_at y content NULL. Se listan del más
--- antiguo al más nuevo con keyset sobre (created_at, id).
+-- respuestas queda con deleted_at y content NULL; si además se eliminó la
+-- cuenta de su autor (USER-05), user_id es NULL (de ahí el LEFT JOIN).
+-- Se listan del más antiguo al más nuevo con keyset sobre (created_at, id).
 
 -- name: CreateComment :one
 INSERT INTO review_comments (review_id, user_id, parent_id, content)
-VALUES (sqlc.arg(review_id), sqlc.arg(user_id), sqlc.narg(parent_id), sqlc.arg(content))
+VALUES (sqlc.arg(review_id), sqlc.arg(user_id)::uuid, sqlc.narg(parent_id), sqlc.arg(content))
 RETURNING id;
 
 -- name: GetComment :one
@@ -17,7 +18,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     (SELECT count(*) FROM review_comments rp WHERE rp.parent_id = c.id) AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.id = $1;
 
 -- name: ListRootComments :many
@@ -29,7 +30,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     (SELECT count(*) FROM review_comments rp WHERE rp.parent_id = c.id) AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.review_id = sqlc.arg(review_id) AND c.parent_id IS NULL
   AND (sqlc.narg(cursor_id)::uuid IS NULL
        OR (c.created_at, c.id) > (sqlc.narg(cursor_created_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
@@ -45,7 +46,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     0::bigint AS replies_count
 FROM review_comments c
-JOIN users u ON u.id = c.user_id
+LEFT JOIN users u ON u.id = c.user_id
 WHERE c.parent_id = sqlc.arg(parent_id)
   AND (sqlc.narg(cursor_id)::uuid IS NULL
        OR (c.created_at, c.id) > (sqlc.narg(cursor_created_at)::timestamptz, sqlc.narg(cursor_id)::uuid))

@@ -1,0 +1,7 @@
+Hola, {{.Name}}:
+
+Eliminamos tu cuenta de JunkBox junto con tus reseñas, calificaciones, comentarios, Me gusta, guardados y seguimientos, y cerramos todas tus sesiones. Tu correo y tu nombre de usuario quedaron libres.
+{{if .SpotifyLinked}}
+Tenías tu cuenta de Spotify vinculada: ya borramos su acceso, pero JunkBox seguirá en tu lista de aplicaciones hasta que la quites en https://www.spotify.com/account/apps/
+{{end}}
+Si no fuiste tú, contacta al equipo de JunkBox de inmediato.

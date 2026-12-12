@@ -218,3 +218,37 @@ func enqueue(ctx context.Context, q *sqlc.Queries, email domain.Email) error {
 	}
 	return nil
 }
+
+var _ ports.AccountDeletionTx = (*AccountTx)(nil)
+
+// DeleteAccount implementa ports.AccountDeletionTx (USER-05). Los
+// comentarios los prepara el trigger prepare_user_comments_deletion al
+// borrar al usuario; el resto cae en cascada.
+func (a *AccountTx) DeleteAccount(ctx context.Context, userID uuid.UUID, notify func(sqlc.User, bool) (domain.Email, error)) error {
+	return runInTx(ctx, a.db, func(q *sqlc.Queries) error {
+		row, err := q.LockUserForDeletion(ctx, userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("postgres: bloquear usuario: %w", err)
+		}
+		user := sqlc.User(row)
+		spotifyLinked, err := q.HasSpotifyLink(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("postgres: consultar vínculo con Spotify: %w", err)
+		}
+
+		if err := q.DeletePendingEmailsForUser(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: borrar correos pendientes: %w", err)
+		}
+		if _, err := q.DeleteUser(ctx, userID); err != nil {
+			return fmt.Errorf("postgres: borrar usuario: %w", err)
+		}
+		email, err := notify(user, spotifyLinked)
+		if err != nil {
+			return err
+		}
+		return enqueue(ctx, q, email)
+	})
+}

@@ -234,7 +234,7 @@ type Review struct {
 type ReviewComment struct {
 	ID        uuid.UUID      `json:"id"`
 	ReviewID  uuid.UUID      `json:"review_id"`
-	UserID    uuid.UUID      `json:"user_id"`
+	UserID    *uuid.UUID     `json:"user_id"`
 	ParentID  *uuid.UUID     `json:"parent_id"`
 	Content   sql.NullString `json:"content"`
 	DeletedAt sql.NullTime   `json:"deleted_at"`

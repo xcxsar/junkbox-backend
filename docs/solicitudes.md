@@ -1310,6 +1310,82 @@ Ninguno obligatorio. Recomendado:
 
 ---
 
+### USER-05 · Eliminar la cuenta
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+La Política de Privacidad promete el derecho de Cancelación, pero no había forma de eliminar una cuenta. Configuración › Privacidad ya tiene "Eliminar cuenta", que pide la contraseña actual. Se pidió `DELETE /api/v1/users/me` (Bearer) con `{ "password": "…" }` → `204`. Debía verificar la contraseña, borrar al usuario y todo lo suyo (las respuestas de otros a sus comentarios, como en el borrado de comentarios), recalcular promedios y contadores, revocar sus refresh tokens y su vínculo con Spotify, y dejar libres el correo y el username. Errores: `400` sin `password`, `403 "contraseña incorrecta"` (no `401`) y `401` sin sesión.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Tipo de borrado | Inmediato y definitivo: se borra la fila de `users` y la cascada hace el resto | Periodo de gracia de 30 días (el correo y el username seguirían ocupados); anonimizar la fila |
+| Raíz suyo con respuestas de otros | Queda como "comentario eliminado" con `author: null` (`user_id` admite `NULL` solo en raíces eliminados) | Cuenta fantasma "Usuario eliminado"; borrar el hilo entero |
+| Autor de otros raíces eliminados | Sin cambios: siguen mostrando a su autor si la cuenta existe | `author: null` en todo raíz eliminado |
+| Fuerza bruta | El mismo contador que el cambio de contraseña (5 por hora, `429` con `Retry-After`) | Contador propio; sin límite |
+| Access tokens vigentes | El middleware rechaza el token de un usuario que ya no existe (la misma consulta del corte global) | Aceptar 15 minutos de ventana; revocar solo el token de la petición |
+| Consentimientos (`user_consents`) | Se borran con la cuenta | Conservarlos anonimizados como evidencia |
+| Aviso por correo | "Tu cuenta de JunkBox fue eliminada", encolado en la misma transacción | Ninguno |
+| Correos pendientes | Se borran los no enviados a su correo o al de un cambio pendiente | Dejarlos (llegarían enlaces muertos) |
+| Sus reseñas | Se borran con lo que otros les pusieron, como en `DELETE /reviews/{id}` | Conservarlas vacías como "reseña eliminada" |
+| Spotify | Se borra el vínculo; como Spotify no permite revocar el acceso, el aviso incluye spotify.com/account/apps si estaba vinculado | Solo documentarlo |
+
+Además:
+
+- **Trigger `BEFORE DELETE` en `users`:** prepara los comentarios. Así cualquier borrado de un usuario, también uno a mano, los deja bien.
+- **Escritura en curso al borrar:** responde `401`, no `500`.
+- **`login_attempts`:** no se borran. Caducan en 15 minutos y siguen contando para el límite por IP de AUTH-07.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 40).
+
+`DELETE /api/v1/users/me`
+
+```json
+{ "password": "Password123!" }
+```
+
+| Caso | Respuesta |
+|---|---|
+| Contraseña correcta | `204 No Content`, sin cuerpo |
+| Falta `password` o cuerpo inválido | `400` |
+| Sin token, token inválido o cuenta ya eliminada | `401 "no autorizado"` |
+| Contraseña incorrecta | `403 "contraseña incorrecta"` (cuenta como intento) |
+| 5 contraseñas incorrectas en una hora (con el cambio de contraseña) | `429` con `Retry-After` |
+
+Después del `204`, cualquier petición con los tokens de esa cuenta, en cualquier dispositivo, responde `401`.
+
+**Cambio en comentarios** (`GET /reviews/{id}/comments`, `GET /comments/{id}/replies`): un raíz con `deleted: true` puede traer `author: null` si su autor eliminó la cuenta.
+
+#### Impacto en el frontend
+
+1. Cambiar `ACCOUNT_DELETION_AVAILABLE` a `true`.
+2. Tras el `204`, borrar los tokens guardados y llevar al inicio. No hace falta llamar a `/auth/logout`, que respondería `401`.
+3. Mostrar el `403` como error del campo de contraseña, sin cerrar la sesión, y el `429` como en el cambio de contraseña.
+4. En los hilos, tolerar `author: null` en un comentario eliminado (p. ej. sin avatar ni nombre).
+
+#### Pendiente / fuera de alcance
+
+- No hay periodo de gracia ni forma de recuperar una cuenta eliminada.
+- El aviso y los correos ya enviados quedan en `email_outbox`, que no tiene purga.
+
+#### Verificación
+
+- `go test ./...`: `account_deletion_test.go`, `handlers_account_deletion_test.go` y el caso "usuario eliminado" de `TestRevocationChecker`.
+- `make test-db`: `TestDeleteAccountContraPostgres`. Cubre todo lo suyo borrado, el promedio y los contadores recalculados, los cuatro casos de hilos, el outbox, el correo y el username libres y el segundo borrado. Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local con usuarios temporales (borrados al terminar):
+  1. `400` sin `password`, `403` con una incorrecta, `204` con la correcta y `401` con el mismo token después.
+  2. Registro de nuevo con el mismo correo y username → `201`.
+  3. Su comentario con una respuesta quedó como eliminado con `author: null`. La reseña ajena bajó de 1 a 0 Me gusta y de 2 a 1 comentarios, y el promedio de la canción volvió a `NULL`.
+  4. El aviso "Tu cuenta de JunkBox fue eliminada" quedó en el outbox.
+
+---
+
 ### SPOT-01 · Enlazar la cuenta de Spotify del usuario
 
 - **Estado:** Resuelta · **Fecha:** 2026-12-09

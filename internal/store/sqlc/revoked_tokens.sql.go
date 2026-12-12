@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,23 @@ WHERE user_id = $1
 func (q *Queries) GetUserAccessRevocation(ctx context.Context, userID uuid.UUID) (time.Time, error) {
 	row := q.db.QueryRowContext(ctx, getUserAccessRevocation, userID)
 	var revoked_before time.Time
+	err := row.Scan(&revoked_before)
+	return revoked_before, err
+}
+
+const getUserAccessState = `-- name: GetUserAccessState :one
+SELECT r.revoked_before
+FROM users u
+LEFT JOIN user_access_revocations r ON r.user_id = u.id
+WHERE u.id = $1
+`
+
+// GetUserAccessState sirve al middleware: sin filas, el usuario ya no
+// existe (USER-05: cuenta eliminada) y su token se rechaza; si no,
+// revoked_before es su corte global (NULL si no tiene).
+func (q *Queries) GetUserAccessState(ctx context.Context, id uuid.UUID) (sql.NullTime, error) {
+	row := q.db.QueryRowContext(ctx, getUserAccessState, id)
+	var revoked_before sql.NullTime
 	err := row.Scan(&revoked_before)
 	return revoked_before, err
 }

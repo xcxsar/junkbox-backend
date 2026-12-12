@@ -39,6 +39,7 @@ var (
 	emailVerificationEmail = mustEmailTemplate("email_verification", "Confirma tu correo de JunkBox")
 	emailChangeEmail       = mustEmailTemplate("email_change", "Confirma tu nuevo correo de JunkBox")
 	emailChangedEmail      = mustEmailTemplate("email_changed", "El correo de tu cuenta de JunkBox cambió")
+	accountDeletedEmail    = mustEmailTemplate("account_deleted", "Tu cuenta de JunkBox fue eliminada")
 )
 
 // emailData son las variables disponibles en las plantillas.
@@ -50,6 +51,9 @@ type emailData struct {
 	// Address es otra dirección que menciona el correo (USER-01: el correo
 	// nuevo, enmascarado, en el aviso al anterior).
 	Address string
+	// SpotifyLinked agrega al aviso de cuenta eliminada (USER-05) cómo
+	// quitar el acceso de JunkBox en Spotify, que no permite revocarlo.
+	SpotifyLinked bool
 }
 
 // render construye el correo para el usuario dado, dirigido a su email.

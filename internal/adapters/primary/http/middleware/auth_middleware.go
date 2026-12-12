@@ -82,7 +82,9 @@ func ClaimsFromContext(ctx context.Context) (*domain.AccessClaims, bool) {
 // La implementa *sqlc.Queries.
 type RevocationStore interface {
 	IsAccessTokenRevoked(ctx context.Context, jti uuid.UUID) (bool, error)
-	GetUserAccessRevocation(ctx context.Context, userID uuid.UUID) (time.Time, error)
+	// GetUserAccessState devuelve el corte global del usuario (NULL si no
+	// tiene) o sql.ErrNoRows si el usuario ya no existe.
+	GetUserAccessState(ctx context.Context, userID uuid.UUID) (sql.NullTime, error)
 }
 
 // RevocationChecker valida si un Access Token fue revocado de forma
@@ -98,7 +100,9 @@ func NewRevocationChecker(store RevocationStore) *RevocationChecker {
 
 // IsRevoked devuelve true si el token debe rechazarse. Consulta:
 //  1. La denylist por jti.
-//  2. El corte global del usuario: si el token se emitió (iat) antes del
+//  2. Que el usuario exista: el token de una cuenta eliminada (USER-05)
+//     muere al instante en todos los dispositivos.
+//  3. El corte global del usuario: si el token se emitió (iat) antes del
 //     corte, queda invalidado aunque su jti no esté en la denylist.
 //
 // Ante un error de base de datos devuelve el error (fail-closed: el
@@ -117,14 +121,19 @@ func (c *RevocationChecker) IsRevoked(ctx context.Context, claims *domain.Access
 		return true, nil
 	}
 
-	revokedBefore, err := c.store.GetUserAccessRevocation(ctx, claims.UserID)
+	cut, err := c.store.GetUserAccessState(ctx, claims.UserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// El usuario ya no existe.
+		return true, nil
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// Sin corte global para el usuario: nada que comparar.
-			return false, nil
-		}
 		return false, err
 	}
+	if !cut.Valid {
+		// Sin corte global para el usuario: nada que comparar.
+		return false, nil
+	}
+	revokedBefore := cut.Time
 	// iat va con precisión de segundos (JWT NumericDate, truncado hacia
 	// abajo), mientras que el corte se guarda con NOW() (microsegundos). Con
 	// iat no se puede distinguir si un token del mismo segundo del corte se
