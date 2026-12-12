@@ -295,3 +295,23 @@ func TestTrustedProxies(t *testing.T) {
 		}
 	}
 }
+
+// USER-06: PUBLIC_BASE_URL es opcional; se le quita la "/" final y debe ser
+// un origen http(s) sin ruta.
+func TestPublicBaseURL(t *testing.T) {
+	setRequired(t)
+	t.Setenv("PUBLIC_BASE_URL", "")
+	if cfg, err := Load(""); err != nil || cfg.PublicBaseURL != "" {
+		t.Fatalf("vacía: %q, %v", cfg.PublicBaseURL, err)
+	}
+	t.Setenv("PUBLIC_BASE_URL", " https://junkbox-api.onrender.com/ ")
+	if cfg, err := Load(""); err != nil || cfg.PublicBaseURL != "https://junkbox-api.onrender.com" {
+		t.Fatalf("con barra final: %q, %v", cfg.PublicBaseURL, err)
+	}
+	for _, bad := range []string{"junkbox-api.onrender.com", "https://x.mx/api", "ftp://x.mx"} {
+		t.Setenv("PUBLIC_BASE_URL", bad)
+		if _, err := Load(""); err == nil {
+			t.Errorf("%q: esperaba error", bad)
+		}
+	}
+}

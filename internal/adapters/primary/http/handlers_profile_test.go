@@ -29,7 +29,12 @@ func (s *profileStore) GetUserByID(context.Context, uuid.UUID) (sqlc.User, error
 	return s.user, nil
 }
 
-func (s *profileStore) UpdateUserProfile(_ context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error) {
+func (s *profileStore) UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.UpdateUserProfileRow, error) {
+	u, err := s.updateUserProfile(ctx, arg)
+	return sqlc.UpdateUserProfileRow(u), err
+}
+
+func (s *profileStore) updateUserProfile(_ context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error) {
 	s.last = &arg
 	if s.err != nil {
 		return sqlc.User{}, s.err

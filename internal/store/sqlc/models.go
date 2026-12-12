@@ -338,6 +338,14 @@ type UserAccessRevocation struct {
 	RevokedBefore time.Time `json:"revoked_before"`
 }
 
+type UserAvatar struct {
+	ID          uuid.UUID `json:"id"`
+	UserID      uuid.UUID `json:"user_id"`
+	ContentType string    `json:"content_type"`
+	Data        []byte    `json:"data"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type UserConsent struct {
 	UserID     uuid.UUID       `json:"user_id"`
 	Document   ConsentDocument `json:"document"`

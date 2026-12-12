@@ -85,7 +85,8 @@ func (s *ProfileService) Update(ctx context.Context, userID uuid.UUID, in Profil
 		}
 	}
 
-	user, err := s.store.UpdateUserProfile(ctx, arg)
+	row, err := s.store.UpdateUserProfile(ctx, arg)
+	user := sqlc.User(row)
 	switch {
 	case isUniqueViolation(err):
 		// La única restricción UNIQUE que puede romper esta consulta es la

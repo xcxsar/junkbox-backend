@@ -37,6 +37,9 @@ type RouterOptions struct {
 	// Spotify expone la vinculación de la cuenta de Spotify (SPOT-01). Si
 	// es nil, esas rutas no se montan.
 	Spotify *SpotifyHandler
+	// Avatars sube y sirve las fotos de perfil (USER-06). Si es nil, esas
+	// rutas no se montan.
+	Avatars *AvatarHandler
 	JWT     chimw.JWTValidator
 	// Revocation comprueba la denylist y el corte global en cada petición
 	// autenticada. Si es nil, se omite la comprobación (tests).
@@ -85,6 +88,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 			// identifica por el state de un solo uso.
 			r.Get("/spotify/callback", opts.Spotify.Callback)
 		}
+		if opts.Avatars != nil {
+			// Sin Bearer: las fotos de perfil se ven en perfiles públicos
+			// (<img src>).
+			r.Get("/avatars/{file}", opts.Avatars.Serve)
+		}
 
 		// Endpoints protegidos (logout necesita el access token para
 		// revocarlo en la denylist).
@@ -131,6 +139,9 @@ func NewRouter(opts RouterOptions) http.Handler {
 				// choca con ninguno).
 				r.Patch("/users/me", opts.Profile.Update)
 				r.Post("/users/me/email", opts.Profile.RequestEmailChange)
+			}
+			if opts.Avatars != nil {
+				r.Post("/users/me/avatar", opts.Avatars.Upload)
 			}
 			if opts.Preferences != nil {
 				r.Get("/users/me/preferences", opts.Preferences.Get)

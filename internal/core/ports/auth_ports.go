@@ -25,7 +25,7 @@ type UserStore interface {
 // existe o si el cambio de username llega antes del cooldown.
 type ProfileStore interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlc.User, error)
-	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
+	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.UpdateUserProfileRow, error)
 }
 
 // PreferencesStore son las queries de las preferencias del usuario
@@ -113,4 +113,17 @@ type TokenManager interface {
 	GenerateAccess(userID uuid.UUID, username string) (string, error)
 	ParseAccess(token string) (*domain.AccessClaims, error)
 	TTL() time.Duration
+}
+
+// AvatarStore lee las fotos de perfil subidas (USER-06). GetAvatar
+// devuelve sql.ErrNoRows si el id no existe (o se reemplazó).
+type AvatarStore interface {
+	GetAvatar(ctx context.Context, id uuid.UUID) (sqlc.GetAvatarRow, error)
+}
+
+// AvatarTx guarda una foto subida (USER-06) en una transacción: reemplaza
+// la anterior del usuario y apunta users.avatar_url a la nueva. Devuelve
+// domain.ErrNotFound si el usuario ya no existe.
+type AvatarTx interface {
+	ReplaceAvatar(ctx context.Context, arg sqlc.ReplaceUserAvatarParams, avatarURL string) (sqlc.User, error)
 }

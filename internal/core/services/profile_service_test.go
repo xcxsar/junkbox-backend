@@ -37,7 +37,12 @@ func (f *fakeProfileStore) GetUserByID(_ context.Context, id uuid.UUID) (sqlc.Us
 	return u, nil
 }
 
-func (f *fakeProfileStore) UpdateUserProfile(_ context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error) {
+func (f *fakeProfileStore) UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.UpdateUserProfileRow, error) {
+	u, err := f.updateUserProfile(ctx, arg)
+	return sqlc.UpdateUserProfileRow(u), err
+}
+
+func (f *fakeProfileStore) updateUserProfile(_ context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error) {
 	f.calls++
 	u, ok := f.users[arg.ID]
 	if !ok {

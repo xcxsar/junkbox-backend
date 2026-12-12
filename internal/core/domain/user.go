@@ -33,6 +33,9 @@ var (
 	// sesión iniciada (USER-02). Es distinto de ErrInvalidCredentials para
 	// que el cliente no lo confunda con una sesión expirada.
 	ErrWrongPassword = errors.New("auth: la contraseña actual es incorrecta")
+	// ErrAvatarUploadDisabled: falta PUBLIC_BASE_URL, así que no se pueden
+	// armar las URL de las fotos subidas (USER-06). Se responde 503.
+	ErrAvatarUploadDisabled = errors.New("perfil: la subida de fotos no está configurada")
 )
 
 // ValidationError indica datos de entrada inválidos. Su mensaje es apto

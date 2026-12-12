@@ -280,6 +280,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "no puedes modificar un recurso de otro usuario")
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no encontrado")
+	case errors.Is(err, domain.ErrAvatarUploadDisabled):
+		writeError(w, http.StatusServiceUnavailable, "la subida de fotos no está disponible en este servidor")
 	case errors.Is(err, domain.ErrSpotifyLinkDisabled):
 		writeError(w, http.StatusServiceUnavailable, "la vinculación con Spotify no está disponible en este servidor")
 	case errors.As(err, &spotify):

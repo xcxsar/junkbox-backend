@@ -122,6 +122,7 @@ type Querier interface {
 	// (si hay; '' si no), cuándo terminó la última exitosa (época Unix si
 	// nunca), y cómo y cuándo terminó la última ('' y época Unix si ninguna).
 	GetArtistSyncState(ctx context.Context, artistID uuid.UUID) (GetArtistSyncStateRow, error)
+	GetAvatar(ctx context.Context, id uuid.UUID) (GetAvatarRow, error)
 	// Medianas del catálogo para imputar los audio features que FreqBlog
 	// devuelve nulos (speechiness, liveness y a veces instrumentalness).
 	GetCatalogFeatureMedians(ctx context.Context) (GetCatalogFeatureMediansRow, error)
@@ -337,6 +338,10 @@ type Querier interface {
 	// listas hasta llenar el LIMIT pero entrega un orden aproximado; el CTE
 	// materializado lo reordena por distancia (patrón de la doc. de pgvector).
 	RecommendSimilarTracks(ctx context.Context, arg RecommendSimilarTracksParams) ([]RecommendSimilarTracksRow, error)
+	// Fotos de perfil subidas (USER-06). ReplaceUserAvatar y SetUploadedAvatarURL
+	// corren en la transacción de postgres.AvatarTx.
+	// ReplaceUserAvatar guarda la foto nueva en lugar de la anterior.
+	ReplaceUserAvatar(ctx context.Context, arg ReplaceUserAvatarParams) error
 	// RequeueRunningCatalogSyncJobs devuelve a la cola las que quedaron en
 	// curso cuando se detuvo el servidor.
 	RequeueRunningCatalogSyncJobs(ctx context.Context) (int64, error)
@@ -383,6 +388,7 @@ type Querier interface {
 	// lo tiene. Falla con unique_violation si otro artista ya lo tiene.
 	SetArtistSpotifyID(ctx context.Context, arg SetArtistSpotifyIDParams) (int64, error)
 	SetRefreshTokenReplacedBy(ctx context.Context, arg SetRefreshTokenReplacedByParams) error
+	SetUploadedAvatarURL(ctx context.Context, arg SetUploadedAvatarURLParams) (User, error)
 	// SoftDeleteComment deja el raíz como "comentario eliminado".
 	SoftDeleteComment(ctx context.Context, id uuid.UUID) (int64, error)
 	// UndeferSongEmbedding pasa una canción diferida (sin vector y sin
@@ -408,7 +414,10 @@ type Querier interface {
 	// default_avatar_base || el username resultante. Un username distinto del actual exige que haya pasado
 	// el cooldown desde el último cambio y renueva username_changed_at; si no ha
 	// pasado, no actualiza nada y no devuelve filas.
-	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error)
+	// USER-06: si cambia avatar_url y ya no apunta a la foto subida, la foto
+	// se borra (solo se guarda la que está en uso). Va después del UPDATE para
+	// no borrarla si el UPDATE no se aplica.
+	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (UpdateUserProfileRow, error)
 	UpsertAlbum(ctx context.Context, arg UpsertAlbumParams) (UpsertAlbumRow, error)
 	UpsertAlbumRating(ctx context.Context, arg UpsertAlbumRatingParams) (UpsertAlbumRatingRow, error)
 	// Los artistas simplificados de una búsqueda de canciones no traen géneros,

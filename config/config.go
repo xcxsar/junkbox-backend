@@ -84,6 +84,10 @@ type Config struct {
 	// FrontendURL es el origen del frontend al que apuntan los enlaces de
 	// los correos (default: el primer origen de CORS_ALLOWED_ORIGINS).
 	FrontendURL string
+	// PublicBaseURL es el origen público del backend (USER-06): con él se
+	// arman las URL absolutas de las fotos subidas. Vacía = la subida de
+	// fotos responde 503.
+	PublicBaseURL string
 	// PasswordResetTTL es la vigencia del enlace de recuperación (default 30m).
 	PasswordResetTTL time.Duration
 	// EmailVerificationTTL es la vigencia del enlace de verificación (default 24h).
@@ -156,13 +160,14 @@ func Load(envFile string) (*Config, error) {
 		TermsVersion:        strings.TrimSpace(envOr("TERMS_VERSION", "2026-11-12")),
 		FeedDefaultTimezone: strings.TrimSpace(envOr("FEED_DEFAULT_TIMEZONE", "America/Mazatlan")),
 
-		FrontendURL:  os.Getenv("FRONTEND_URL"),
-		MailDriver:   envOr("MAIL_DRIVER", MailDriverLog),
-		MailFrom:     os.Getenv("MAIL_FROM"),
-		SMTPHost:     os.Getenv("SMTP_HOST"),
-		SMTPUsername: os.Getenv("SMTP_USERNAME"),
-		SMTPPassword: os.Getenv("SMTP_PASSWORD"),
-		SMTPTLS:      envOr("SMTP_TLS", "starttls"),
+		FrontendURL:   os.Getenv("FRONTEND_URL"),
+		PublicBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/"),
+		MailDriver:    envOr("MAIL_DRIVER", MailDriverLog),
+		MailFrom:      os.Getenv("MAIL_FROM"),
+		SMTPHost:      os.Getenv("SMTP_HOST"),
+		SMTPUsername:  os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:  os.Getenv("SMTP_PASSWORD"),
+		SMTPTLS:       envOr("SMTP_TLS", "starttls"),
 	}
 	if cfg.FrontendURL == "" && len(cfg.CORSAllowedOrigins) > 0 {
 		cfg.FrontendURL = cfg.CORSAllowedOrigins[0]
@@ -287,6 +292,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("config: CORS_ALLOWED_ORIGINS contiene un origen inválido (%q): se espera http(s)://host[:puerto], sin ruta ni comodines", origin)
 		}
 	}
+	if err := c.validatePublicBaseURL(); err != nil {
+		return err
+	}
 	return c.validateMail()
 }
 
@@ -372,6 +380,14 @@ func parseEncryptionKeys(key string) ([]EncryptionKey, error) {
 		keys = append(keys, EncryptionKey{ID: id, Key: raw})
 	}
 	return keys, nil
+}
+
+// validatePublicBaseURL comprueba PUBLIC_BASE_URL si está definida.
+func (c *Config) validatePublicBaseURL() error {
+	if c.PublicBaseURL != "" && !validOrigin(c.PublicBaseURL) {
+		return fmt.Errorf("config: PUBLIC_BASE_URL inválida (%q): se espera http(s)://host[:puerto], sin ruta", c.PublicBaseURL)
+	}
+	return nil
 }
 
 // validateMail comprueba la configuración de los correos de cuenta.

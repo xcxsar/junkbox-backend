@@ -1386,6 +1386,89 @@ Después del `204`, cualquier petición con los tokens de esa cuenta, en cualqui
 
 ---
 
+### USER-06 · Subir la foto de perfil desde el dispositivo
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+`PATCH /users/me` solo aceptaba `avatar_url` como enlace, y un usuario normal no tiene su foto publicada en internet. Se pidió `POST /api/v1/users/me/avatar` (Bearer, `multipart/form-data`, campo `file`):
+- JPEG, PNG o WebP, comprobando el tipo real por el contenido.
+- Máximo 5 MB.
+- Recomendado: recortar en cuadrado y redimensionar a unos 512×512.
+- Una URL pública y estable, también en Render.
+
+Debía responder `200 UserProfile`. Errores: `400` de formato, `413` y `401`, y opcionalmente `429`.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Dónde se guardan | En PostgreSQL (`user_avatars`), servidas por el backend | Almacenamiento de objetos S3/R2 (cuenta y credenciales nuevas); disco persistente de Render (de pago, sin deploys sin caída) |
+| Formato guardado | JPEG (calidad 85), o PNG si tiene transparencia | Siempre JPEG (pierde la transparencia); WebP con una librería WASM (en Go puro no se puede codificar) |
+| Recorte | Opcional del cliente: `x`, `y`, `size` en píxeles de la imagen ya orientada; sin ellos, el cuadrado central | Siempre el cuadrado central |
+| Recorte fuera de la imagen | Se ajusta a los bordes sin avisar | `400` |
+| URL | `PUBLIC_BASE_URL` + `/api/v1/avatars/{id}.jpg\|png`, con un id nuevo en cada subida (inmutable, caché de un año) | Derivarla del `Host` de la petición (falsificable); guardar una ruta relativa (cambia el contrato) |
+| Fotos giradas del celular | Lector EXIF propio y mínimo (solo Orientation) | Una librería EXIF; ignorarla |
+| Límite de subidas | `429`: ráfaga de 5 y 10 por hora, en memoria | En la BD; sin límite |
+| Dimensiones | Máximo 40 MP o 10 000 px por lado; las chicas no se agrandan | Rechazar también las menores de 128 px |
+| Foto anterior | Se borra al subir otra, y también si `PATCH` pone un enlace o vuelve al robot | Conservarla |
+
+Además:
+
+- **Concurrencia:** como mucho se procesan 2 imágenes a la vez, para acotar la memoria en Render.
+- **Metadatos:** volver a codificar la imagen descarta el EXIF, incluida la ubicación GPS.
+- **Sin `PUBLIC_BASE_URL`:** la subida responde `503`. Las fotos ya guardadas se siguen sirviendo.
+
+#### Contrato de la API
+
+Formato completo en el README (endpoint 41).
+
+`POST /api/v1/users/me/avatar` (`multipart/form-data`): `file` (obligatorio, hasta 5 MB); `x`, `y`, `size` (opcionales, enteros, los tres juntos).
+
+| Caso | Respuesta |
+|---|---|
+| Imagen válida | `200` con el `UserProfile` y el `avatar_url` nuevo |
+| No es JPEG, PNG ni WebP (o está dañada, o es WebP animado) | `400 "formato de imagen no admitido; usa JPEG, PNG o WebP"` |
+| Más de 40 MP o de 10 000 px por lado | `400 "la imagen es demasiado grande"` |
+| Falta `file` o no es `multipart/form-data` | `400 "falta la imagen en el campo file (multipart/form-data)"` |
+| `x`, `y` o `size` no son enteros | `400 "x, y y size deben ser números enteros"` |
+| Sin token | `401` |
+| Más de 5 MB | `413 "la imagen no puede superar 5 MB"` |
+| 5 subidas seguidas (se recuperan 10 por hora) | `429` con `Retry-After` |
+| Servidor sin `PUBLIC_BASE_URL` | `503` |
+
+`GET /api/v1/avatars/{id}.jpg|png`: pública, `Cache-Control: public, max-age=31536000, immutable`. Responde `404` si la foto se reemplazó o se quitó.
+
+`PATCH /users/me` con `avatar_url` (un enlace o `null`) borra la foto subida.
+
+#### Impacto en el frontend
+
+1. "Cambiar foto" abre el selector (`accept="image/jpeg,image/png,image/webp"`) y envía `FormData` con `file`. No hay que poner el `Content-Type` a mano: el navegador añade el `boundary`.
+2. Si hay un editor de recorte, configurarlo con relación 1:1 y enviar `x`, `y` y `size` del área en píxeles naturales (p. ej. `croppedAreaPixels`). Sin editor, el servidor toma el cuadrado central.
+3. Tras el `200`, usar el `UserProfile` devuelto. La URL cambia en cada subida, así que no hace falta romper la caché.
+4. iPhone: Safari suele convertir HEIC a JPEG al elegir de la galería. Si llega un HEIC, la respuesta es el `400` de formato.
+5. Configurar `PUBLIC_BASE_URL` en Render con la URL del servicio.
+
+#### Pendiente / fuera de alcance
+
+- No hay HEIC ni GIF.
+- Si cambia el dominio del backend, las URL ya guardadas apuntan al anterior. Se corrige con un `UPDATE` sobre `users.avatar_url`.
+
+#### Verificación
+
+- `go test ./...`: `avatar_image_test.go`, `avatar_service_test.go`, `handlers_avatar_test.go` y `TestPublicBaseURL`.
+- `make test-db`: `TestAvatarsContraPostgres` (reemplazo, limpieza con `PATCH`, cooldown, cascada). Migración probada en ambos sentidos.
+- Prueba manual contra el servidor local con usuarios temporales (borrados al terminar):
+  1. JPEG de 3000 px → `200`, servido como JPEG de 512×512 y 25 KB con caché inmutable.
+  2. PNG con recorte de 300 → 300×300; la foto anterior → `404`.
+  3. 9,3 MB → `413`; HEIC → `400`; sin token → `401`.
+  4. `PATCH avatar_url: null` → robot, y la foto → `404`.
+  5. La sexta subida seguida → `429` con `Retry-After`.
+
+---
+
 ### SPOT-01 · Enlazar la cuenta de Spotify del usuario
 
 - **Estado:** Resuelta · **Fecha:** 2026-12-09

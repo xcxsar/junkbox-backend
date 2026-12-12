@@ -123,6 +123,7 @@ cp .env.template .env
 - `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan los perfiles acústicos de todos los usuarios, que usan las sugerencias (`GET /api/v1/users/suggestions`). Las sugerencias de cada usuario se recalculan al pedirlas, según su frecuencia de recomendaciones (PREF-02).
 - `USERNAME_CHANGE_COOLDOWN` (opcional, por defecto `720h` = 30 días): tiempo mínimo entre dos cambios de username (`PATCH /api/v1/users/me`). `0` desactiva el límite. El primer cambio siempre se permite.
 - `FRONTEND_URL` (opcional, por defecto el primer origen de `CORS_ALLOWED_ORIGINS`): origen del frontend al que apuntan los enlaces de los correos (`/restablecer-contrasena#token=…` y `/verificar-correo#token=…`).
+- `PUBLIC_BASE_URL` (opcional): origen público del backend, `http(s)://host[:puerto]` sin ruta (en local `http://localhost:8080`; en Render, la URL `https://….onrender.com` del servicio). Con él se arman las URL absolutas de las fotos de perfil subidas (USER-06, endpoint 41). Sin ella, `POST /users/me/avatar` responde `503`; las fotos ya guardadas se siguen sirviendo. Si se cambia de dominio, las URL guardadas en `users.avatar_url` siguen apuntando al anterior.
 - `PASSWORD_RESET_TTL` / `EMAIL_VERIFICATION_TTL` (opcionales, por defecto `30m` y `24h`): vigencia de los enlaces de recuperación y de verificación.
 - `MAIL_DRIVER` (opcional, por defecto `log`): `log` escribe los correos en la consola sin enviarlos; `smtp` los envía con la configuración `SMTP_*`.
 - `MAIL_FROM` (obligatorio con `smtp`): remitente, p. ej. `JunkBox <no-reply@tu-dominio>`.
@@ -375,6 +376,8 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `GET` | `/api/v1/users/me/preferences` | Bearer | Preferencias del usuario autenticado (frecuencia de recomendaciones) |
 | `PATCH` | `/api/v1/users/me/preferences` | Bearer | Cambia las preferencias enviadas |
 | `DELETE` | `/api/v1/users/me` | Bearer + contraseña | Elimina la cuenta y todo lo suyo de forma definitiva |
+| `POST` | `/api/v1/users/me/avatar` | Bearer | Sube la foto de perfil desde el dispositivo (`multipart/form-data`) |
+| `GET` | `/api/v1/avatars/{id}.jpg\|png` | No | Sirve una foto de perfil subida |
 | `GET` | `/api/v1/users/{id}` | Bearer | Perfil público (UUID o username) con contadores de seguidores |
 | `POST` | `/api/v1/users/{id}/follow` | Bearer | Seguir a un usuario |
 | `DELETE` | `/api/v1/users/{id}/follow` | Bearer | Dejar de seguir a un usuario |
@@ -1583,7 +1586,7 @@ Cambia el nombre visible, el username o la foto del usuario autenticado. Solo se
 **Cuerpo de la petición (JSON, todos opcionales):**
 - `display_name` (string): de 1 a 100 caracteres, con las mismas reglas que el registro. No se puede borrar: `null`, `""` o solo espacios responden `400`.
 - `username` (string): mismas reglas que el registro (incluidos los reservados). `null` responde `400`. Un username ocupado responde `409`. Solo se puede cambiar una vez cada `USERNAME_CHANGE_COOLDOWN` (30 días por defecto); antes responde `429` con la fecha en el mensaje y la cabecera `Retry-After` (segundos). Enviar el username actual no cuenta como cambio. El primer cambio siempre se permite.
-- `avatar_url` (string o `null`): URL `http(s)`, como en el registro. `null` o `""` quitan la foto y **vuelven al robot por defecto** (USER-03), con el username resultante: si en la misma petición cambia el username, se usa el nuevo. Cambiar solo el username no toca el avatar guardado.
+- `avatar_url` (string o `null`): URL `http(s)`, como en el registro. `null` o `""` quitan la foto y **vuelven al robot por defecto** (USER-03), con el username resultante: si en la misma petición cambia el username, se usa el nuevo. Cambiar solo el username no toca el avatar guardado. Si había una foto subida (endpoint 41) y `avatar_url` deja de apuntar a ella, la foto se borra y su URL responde `404`.
 
 ```bash
 curl -i -X PATCH http://localhost:8080/api/v1/users/me \
@@ -1822,6 +1825,51 @@ curl -i -X DELETE http://localhost:8080/api/v1/users/me \
 - `403 Forbidden`: `{ "error": "contraseña incorrecta" }`. Es `403` y no `401` para que el cliente no lo confunda con una sesión caducada. Cuenta como intento fallido.
 - `429 Too Many Requests`: 5 contraseñas incorrectas en la última hora. El contador es el mismo que el del cambio de contraseña (endpoint 33). Mientras dure, ni la correcta pasa. Incluye `Retry-After`.
 
+#### 41. Subir la Foto de Perfil (`POST /api/v1/users/me/avatar`)
+Sube una foto desde el dispositivo y la pone como foto de perfil (USER-06). El servidor la procesa y la guarda:
+- **Validación:** el tipo se comprueba por el contenido (JPEG, PNG o WebP), no por la extensión ni por el `Content-Type` de la parte.
+- **Orientación:** aplica la orientación EXIF de las fotos de celular.
+- **Recorte y tamaño:** recorta un cuadrado (el pedido o, si no, el central) y lo reduce a 512×512. Una imagen más chica no se agranda.
+- **Formato:** la guarda en JPEG (calidad 85), o en PNG si tiene transparencia. Los metadatos, incluida la ubicación GPS, no se conservan.
+
+Cada subida reemplaza a la anterior, que se borra, y recibe una URL nueva: `{PUBLIC_BASE_URL}/api/v1/avatars/{id}.jpg` (o `.png`).
+
+**Cuerpo de la petición (`multipart/form-data`):**
+- `file` (obligatorio): la imagen, de hasta 5 MB.
+- `x`, `y`, `size` (opcionales, enteros): recorte cuadrado en píxeles de la imagen **tal como la muestra el navegador** (con la orientación aplicada), p. ej. el `croppedAreaPixels` de un editor con relación 1:1.
+  - Solo cuentan si llegan los tres.
+  - Si el recorte se sale de la imagen, se ajusta a sus bordes sin avisar.
+  - Con `size` de 0 o menos, se usa el cuadrado central.
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/users/me/avatar \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "file=@foto.jpg" -F x=120 -F y=40 -F size=900
+```
+
+**Respuesta (`200 OK`):** el mismo `UserProfile` que `GET /auth/me`, con el `avatar_url` nuevo.
+```json
+{
+  "id": "b1000000-0000-0000-0000-000000000001",
+  "username": "cesar_beltran",
+  "avatar_url": "https://junkbox-api.onrender.com/api/v1/avatars/c46edfa5-9ec1-4951-8490-0c3141712bd4.jpg",
+  "…": "…"
+}
+```
+
+**Errores:**
+- `400`:
+  - `"formato de imagen no admitido; usa JPEG, PNG o WebP"` (incluye HEIC, GIF, SVG, WebP animado y archivos dañados).
+  - `"la imagen es demasiado grande"` (más de 40 megapíxeles o de 10 000 px por lado).
+  - `"falta la imagen en el campo file (multipart/form-data)"`.
+  - `"x, y y size deben ser números enteros"`.
+- `401` sin token.
+- `413 "la imagen no puede superar 5 MB"`.
+- `429`: 5 subidas seguidas, que se recuperan a razón de 10 por hora. Incluye `Retry-After`.
+- `503`: falta `PUBLIC_BASE_URL`.
+
+**Servir la foto (`GET /api/v1/avatars/{id}.jpg|png`):** es pública (sin token) y responde con `Cache-Control: public, max-age=31536000, immutable`, porque cada subida tiene una URL distinta. Responde `404` si la foto se reemplazó, se quitó o la extensión no coincide.
+
 ---
 
 ### Formato Estándar de Errores
@@ -1839,7 +1887,8 @@ Todas las respuestas con error devuelven formato JSON uniforme:
 - `403 Forbidden`: intento de editar o borrar una calificación, reseña o comentario de otro usuario, o contraseña incorrecta al eliminar la cuenta (`"contraseña incorrecta"`, endpoint 40).
 - `404 Not Found`: canción, artista, álbum, calificación o reseña no encontrada (incluye un `target_id` de Spotify que no está en el catálogo local y `GET /ratings/my` sin voto).
 - `409 Conflict`: `username` o `email` ya registrado (en el registro, al editar el perfil o al cambiar el correo), o segunda reseña del mismo usuario sobre el mismo objetivo (con `review_id`, endpoint 18).
-- `429 Too Many Requests`: demasiados inicios de sesión fallidos (endpoint 3), cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora o 5 contraseñas actuales incorrectas en una hora al cambiarla o al eliminar la cuenta. Incluye la cabecera `Retry-After` (segundos).
+- `429 Too Many Requests`: demasiados inicios de sesión fallidos (endpoint 3), cambio de username antes de `USERNAME_CHANGE_COOLDOWN`, más de 3 cambios de correo por hora, 5 contraseñas actuales incorrectas en una hora al cambiarla o al eliminar la cuenta, o demasiadas fotos de perfil subidas (endpoint 41). Incluye la cabecera `Retry-After` (segundos).
+- `413 Payload Too Large`: foto de perfil de más de 5 MB (endpoint 41).
 - `500 Internal Server Error`: fallo de conexión con la base de datos u otro error interno.
 - `502 Bad Gateway`: no hay resultados locales y Spotify falló (`servicio de música no disponible`).
 

@@ -3806,3 +3806,87 @@ El handler responde `204` sin cuerpo y traduce `ErrWrongPassword` a `403 "contra
   - El correo y el username sirvieron para registrarse otra vez.
   - Su raíz con respuesta quedó con `author: null`, `likes_count` bajó de 1 a 0, `comments_count` de 2 a 1 y el promedio de la canción volvió a `NULL`.
   - El aviso quedó en el outbox.
+
+## 27. USER-06: Subir la Foto de Perfil desde el Dispositivo
+
+`POST /users/me/avatar` recibe una imagen (`multipart/form-data`), la procesa y la pone como foto de perfil. `GET /avatars/{id}.jpg|png` la sirve. Contrato en el README (endpoint 41) y decisiones en [`docs/solicitudes.md` (USER-06)](docs/solicitudes.md).
+
+### 27.1 Almacenamiento (`20261212000026_user_avatars.sql`)
+
+`user_avatars (id PK, user_id UNIQUE → users ON DELETE CASCADE, content_type CHECK (image/jpeg | image/png), data BYTEA, created_at)`:
+
+- **En la BD y no en disco:** Render borra el disco en cada deploy, y así las fotos entran en los backups y caen con la cuenta (USER-05).
+- **Una sola foto por usuario:** la que está en uso. `ReplaceUserAvatar` hace `INSERT … ON CONFLICT (user_id) DO UPDATE` con un `id` nuevo, así que la URL anterior deja de existir.
+- **Peso:** una foto de 512×512 ocupa unos 25–60 KB en JPEG.
+
+`postgres.AvatarTx.ReplaceAvatar` actualiza primero `users.avatar_url` (`SetUploadedAvatarURL`; si no hay fila, `ErrNotFound`) y después guarda la foto, en una transacción.
+
+**Limpieza con `PATCH /users/me`:** `UpdateUserProfile` pasa a ser un CTE. El `UPDATE` va en `updated`, y `dropped` borra la foto si se envió `avatar_url` (`set_avatar_url`) y el nuevo valor ya no contiene su `id`.
+- El `DELETE` usa `USING updated`, así que si el `UPDATE` no se aplica (cooldown del username), tampoco se borra.
+- Reenviar la misma URL la conserva.
+- La consulta devuelve `UpdateUserProfileRow` (mismos campos que `User`). `ProfileStore` cambió y el servicio la convierte con `sqlc.User(row)`.
+
+### 27.2 Procesado (`services/avatar_image.go`)
+
+`processAvatar(data, crop)`:
+1. `sniffImage` mira los bytes mágicos (`FF D8 FF`, firma PNG, `RIFF…WEBP`). Lo demás es `400` de formato.
+2. `DecodeConfig` lee las dimensiones de la cabecera. Más de 10 000 px por lado o 40 MP es `400 "la imagen es demasiado grande"`, antes de reservar memoria para decodificar.
+3. Decodifica con `image/jpeg`, `image/png` (un APNG da su primer fotograma) o `golang.org/x/image/webp` (sin WebP animado).
+4. `jpegOrientation` lee la etiqueta EXIF Orientation (0x0112). Es un lector mínimo propio: recorre los segmentos hasta SOS, busca el APP1 `Exif`, admite los dos órdenes de bytes y devuelve 1 ante cualquier dato inválido.
+5. **Recorte:**
+   - `clampCrop` ajusta el recorte pedido a la imagen **orientada**. Sin recorte o con `size <= 0`, usa el cuadrado central.
+   - `orientedToSource` pasa ese cuadrado a coordenadas de la imagen guardada.
+   - `draw.CatmullRom.Scale` lo reduce a `min(lado, 512)`.
+   - `orient` gira o refleja solo ese resultado (cuadrado y pequeño), en lugar de la imagen completa.
+6. Si `dst.Opaque()`, codifica JPEG con calidad 85; si no, PNG con `BestCompression`. Volver a codificar descarta el EXIF, incluido el GPS.
+
+WebP no se codifica: en Go puro solo se puede leer, y la imagen se compila con `CGO_ENABLED=0`.
+
+### 27.3 Servicio y handler
+
+- **`AvatarService.Upload`:**
+  1. Sin `PUBLIC_BASE_URL` → `ErrAvatarUploadDisabled` (503).
+  2. `userLimiter` (ráfaga de 5, 10 por hora, en memoria) → `RateLimitError`.
+  3. Un semáforo de 2 (`maxConcurrentAvatars`) acota la memoria: decodificar una imagen de 40 MP ocupa unos 160 MB.
+  4. Procesa y guarda con la URL `PUBLIC_BASE_URL + AvatarPath(id, tipo)`.
+  5. Devuelve el `UserProfile` (con `spotify`, como el resto).
+- **`AvatarService.Get`:** `ErrNotFound` si no existe o la extensión no coincide con el tipo guardado.
+- **`AvatarHandler.Upload`:**
+  - Lee el formulario en streaming (`MultipartReader`) bajo un `MaxBytesReader` de 5 MB + 64 KB.
+  - El archivo se lee con `LimitReader(5 MB + 1)`: un byte de más, o el `MaxBytesError`, da `413`.
+  - `x`, `y` y `size` se leen como enteros (si no lo son, `400`) y solo cuentan si llegan los tres. Los campos desconocidos se descartan.
+- **`AvatarHandler.Serve`:** ruta pública. Responde con `Content-Type` guardado, `Cache-Control: public, max-age=31536000, immutable` y `nosniff`.
+
+### 27.4 Código
+
+| Capa | Archivo |
+|---|---|
+| Esquema y queries | `db/migrations/20261212000026_user_avatars.sql`, `db/queries/avatars.sql`; `users.sql` (`UpdateUserProfile` con CTE) |
+| Configuración | `config.go` (`PUBLIC_BASE_URL`, `validatePublicBaseURL`) |
+| Dominio | `ErrAvatarUploadDisabled` (`user.go`) |
+| Puertos | `AvatarStore`, `AvatarTx`; `ProfileStore.UpdateUserProfile` devuelve `UpdateUserProfileRow` |
+| Servicios | `avatar_image.go` (procesado y EXIF), `avatar_service.go` |
+| Adaptadores | `postgres/avatar_tx.go`; `handlers_avatar.go`; `router.go` (`RouterOptions.Avatars`); 503 en `writeServiceError` |
+| Cableado | `cmd/server.go` (`NewAvatarService`, aviso en el log sin `PUBLIC_BASE_URL`) |
+| Dependencia | `golang.org/x/image` (WebP y `draw`) |
+
+### 27.5 Verificación
+
+- **Unitarias:**
+  - `avatar_image_test.go`: recorte central, sin agrandar, transparencia → PNG, WebP, formatos no admitidos, dimensiones excesivas con un PNG que solo tiene cabecera, EXIF 6 en los dos órdenes de bytes, recorte con orientación, `clampCrop`, `jpegOrientation` y `orient`.
+  - `avatar_service_test.go`: subir, servir, reemplazar, errores y límite.
+  - `handlers_avatar_test.go`: `200` con recorte, caché, `404`, `400`, `413`, `503` y `429`.
+  - `TestPublicBaseURL`.
+- **Contra PostgreSQL (`make test-db`):** `TestAvatarsContraPostgres` cubre:
+  - el reemplazo y el `CHECK`;
+  - un usuario inexistente;
+  - `PATCH` sin avatar, con la misma URL y dentro del cooldown: se conserva;
+  - `PATCH` con `null` o un enlace: se borra;
+  - la cascada.
+  Migración probada en ambos sentidos.
+- **Prueba manual:**
+  - Un JPEG de 3000 px y 1,3 MB → `200` en 0,3 s; se sirvió como JPEG de 512×512 y 25 KB con las cabeceras de caché.
+  - Un PNG con recorte de 300 → 300×300; la foto anterior → `404`.
+  - Un archivo de 9,3 MB → `413`; un HEIC chico → `400`; sin token → `401`.
+  - `PATCH avatar_url: null` → robot, y la foto subida → `404`.
+  - La sexta subida seguida → `429` con `Retry-After`.

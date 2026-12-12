@@ -157,6 +157,10 @@ func runServer(cmd *cobra.Command) {
 	// desactivada; sin configurar, las rutas /spotify/* responden 503.
 	authSvc.SetSpotifyLinks(queries)
 	profileSvc.SetSpotifyLinks(queries)
+	avatarSvc := services.NewAvatarService(postgres.NewAvatarTx(db), queries, cfg.PublicBaseURL, queries)
+	if cfg.PublicBaseURL == "" {
+		log.Printf("avatar: PUBLIC_BASE_URL vacía; POST /users/me/avatar responderá 503")
+	}
 	spotifyLinkSvc, err := newSpotifyLinkService(cfg, queries, postgres.NewSpotifyLinkTx(db))
 	if err != nil {
 		fatalf("spotify: %v", err)
@@ -187,6 +191,7 @@ func runServer(cmd *cobra.Command) {
 		Home:           httpapi.NewHomeHandler(recommendationSvc),
 		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
 		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
+		Avatars:        httpapi.NewAvatarHandler(avatarSvc),
 		Preferences:    httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
 		Spotify:        httpapi.NewSpotifyHandler(spotifyLinkSvc, cfg.FrontendURL),
 		JWT:            jwtManager,

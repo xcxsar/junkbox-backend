@@ -43,7 +43,11 @@ WHERE id = $1;
 -- default_avatar_base || el username resultante. Un username distinto del actual exige que haya pasado
 -- el cooldown desde el último cambio y renueva username_changed_at; si no ha
 -- pasado, no actualiza nada y no devuelve filas.
+-- USER-06: si cambia avatar_url y ya no apunta a la foto subida, la foto
+-- se borra (solo se guarda la que está en uso). Va después del UPDATE para
+-- no borrarla si el UPDATE no se aplica.
 -- name: UpdateUserProfile :one
+WITH updated AS (
 UPDATE users SET
     display_name = COALESCE(sqlc.narg(display_name), display_name),
     avatar_url = CASE
@@ -56,12 +60,21 @@ UPDATE users SET
         WHEN sqlc.narg(username)::text IS NOT NULL AND sqlc.narg(username)::text <> username THEN NOW()
         ELSE username_changed_at
     END
-WHERE id = sqlc.arg(id)
+WHERE users.id = sqlc.arg(id)
   AND (sqlc.narg(username)::text IS NULL
        OR sqlc.narg(username)::text = username
        OR username_changed_at IS NULL
        OR username_changed_at <= NOW() - make_interval(secs => sqlc.arg(cooldown_seconds)::float8))
-RETURNING id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at;
+RETURNING id, username, email, hashed_password, display_name, avatar_url, created_at, updated_at, email_verified_at, username_changed_at
+), dropped AS (
+    DELETE FROM user_avatars a
+    USING updated u
+    WHERE a.user_id = u.id AND sqlc.arg(set_avatar_url)::bool
+      AND position(a.id::text IN u.avatar_url) = 0
+)
+SELECT updated.id, updated.username, updated.email, updated.hashed_password, updated.display_name,
+    updated.avatar_url, updated.created_at, updated.updated_at, updated.email_verified_at, updated.username_changed_at
+FROM updated;
 
 -- name: UpdateUserEmail :exec
 UPDATE users
