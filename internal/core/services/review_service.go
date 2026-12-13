@@ -39,10 +39,13 @@ func NewReviewService(reviews ports.ReviewStore, targets ports.TargetResolver, s
 }
 
 // ReviewInput son los campos editables de una reseña. Title vacío o nil
-// deja la reseña sin título.
+// deja la reseña sin título. SnippetStartMs y SnippetDurationMs (REV-03) van
+// juntos o ninguno; nil deja la reseña sin fragmento.
 type ReviewInput struct {
-	Title   *string
-	Content string
+	Title             *string
+	Content           string
+	SnippetStartMs    *int32
+	SnippetDurationMs *int32
 }
 
 // Create publica la reseña del usuario sobre el objetivo. Si ya reseñó ese
@@ -53,18 +56,31 @@ func (s *ReviewService) Create(ctx context.Context, userID uuid.UUID, targetType
 	if err != nil {
 		return nil, err
 	}
+	snippet, err := snippetShape(in)
+	if err != nil {
+		return nil, err
+	}
+	if snippet.Valid && targetType != domain.TargetSong {
+		return nil, errSnippetSongOnly
+	}
 	target, err := s.targets.ResolveTarget(ctx, targetType, targetID)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkSnippetForSong(ctx, snippet, target.SongID); err != nil {
+		return nil, err
+	}
 	songID, albumID, artistID := targetArgs(target)
+	snippetStart, snippetDuration := snippet.args()
 	id, err := s.reviews.CreateReview(ctx, sqlc.CreateReviewParams{
-		UserID:   userID,
-		SongID:   songID,
-		AlbumID:  albumID,
-		ArtistID: artistID,
-		Title:    title,
-		Content:  content,
+		UserID:            userID,
+		SongID:            songID,
+		AlbumID:           albumID,
+		ArtistID:          artistID,
+		Title:             title,
+		Content:           content,
+		SnippetStartMs:    snippetStart,
+		SnippetDurationMs: snippetDuration,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -186,17 +202,29 @@ func (s *ReviewService) List(ctx context.Context, viewerID uuid.UUID, targetType
 	}, nil
 }
 
-// Update reemplaza título y contenido de una reseña del usuario.
+// Update reemplaza título, contenido y fragmento de una reseña del usuario:
+// omitir el fragmento lo quita, igual que el título.
 // ErrNotFound si no existe y ErrForbidden si es de otro usuario.
 func (s *ReviewService) Update(ctx context.Context, userID, id uuid.UUID, in ReviewInput) (*domain.Review, error) {
 	title, content, err := normalizeReview(in)
 	if err != nil {
 		return nil, err
 	}
+	snippet, err := snippetShape(in)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.checkOwner(ctx, userID, id); err != nil {
 		return nil, err
 	}
-	n, err := s.reviews.UpdateReview(ctx, sqlc.UpdateReviewParams{ID: id, Title: title, Content: content})
+	if err := s.checkSnippetForReview(ctx, snippet, id); err != nil {
+		return nil, err
+	}
+	snippetStart, snippetDuration := snippet.args()
+	n, err := s.reviews.UpdateReview(ctx, sqlc.UpdateReviewParams{
+		ID: id, Title: title, Content: content,
+		SnippetStartMs: snippetStart, SnippetDurationMs: snippetDuration,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reviews: editar reseña: %w", err)
 	}
@@ -279,16 +307,18 @@ func normalizeReview(in ReviewInput) (sql.NullString, string, error) {
 // ListReviewsByTargetRow.
 func reviewFromRow(r sqlc.ListReviewsByTargetRow) domain.Review {
 	return domain.Review{
-		ID:              r.ID,
-		Target:          targetRefFromColumns(r.SongID, r.AlbumID, r.ArtistID),
-		Title:           stringPtr(r.Title),
-		Content:         r.Content,
-		RatingScore:     r.RatingScore,
-		LikesCount:      r.LikesCount,
-		CommentsCount:   r.CommentsCount,
-		LikedByMe:       r.LikedByMe,
-		SavedByMe:       r.SavedByMe,
-		FollowingAuthor: r.FollowingAuthor,
+		ID:                r.ID,
+		Target:            targetRefFromColumns(r.SongID, r.AlbumID, r.ArtistID),
+		Title:             stringPtr(r.Title),
+		Content:           r.Content,
+		SnippetStartMs:    int32Ptr(r.SnippetStartMs),
+		SnippetDurationMs: int32Ptr(r.SnippetDurationMs),
+		RatingScore:       r.RatingScore,
+		LikesCount:        r.LikesCount,
+		CommentsCount:     r.CommentsCount,
+		LikedByMe:         r.LikedByMe,
+		SavedByMe:         r.SavedByMe,
+		FollowingAuthor:   r.FollowingAuthor,
 		Author: domain.ReviewAuthor{
 			ID:          r.UserID,
 			Username:    r.AuthorUsername,

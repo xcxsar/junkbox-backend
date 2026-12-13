@@ -19,6 +19,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author
@@ -46,6 +47,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
     TRUE::bool AS following_author
@@ -71,6 +73,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
     TRUE::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author,
@@ -100,6 +103,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = sqlc.arg(viewer_id))::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = sqlc.arg(viewer_id))::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = sqlc.arg(viewer_id) AND f.followee_id = r.user_id)::bool AS following_author

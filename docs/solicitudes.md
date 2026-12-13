@@ -2239,3 +2239,84 @@ Formato completo en el README (endpoint 42).
   - **Endpoint:** 302 con `no-store` por GET y HEAD sin token, 404 (dos casos), 503 con `Retry-After`, 400, y límite por IP compartido entre GET y HEAD.
 - `make test-db`: `TestTrackPreviewsContraPostgres` comprueba `has_preview` sin consultar, encontrada, no encontrada y sin ISRC, y que marcar "no encontrada" borra la caché. La migración, probada en ambos sentidos.
 - Prueba manual con el servidor local y Deezer real: "Flowers" (612504) → `302` en 0,57 s; la segunda vez, desde la caché, en 0,02 s; el MP3 responde `200 audio/mpeg`; la fila quedó con `deezer_id` y unos 15 minutos de vigencia. Una canción sin ISRC → `404`; al pasar el límite por IP → `429` con `Retry-After`. La fila de prueba se dejó como estaba.
+
+---
+
+### REV-03 · Fragmento de la reseña
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+En Figma, Escribir Reseña tiene "Elige tus 30 segundos" (`AudioSnippetPicker`, nodo `14296:6217`) y la tarjeta tiene "Fragmento · 30 s" (`SnippetPlayer`, `14296:7133`). El autor elige el inicio y la duración, de 5 a 30 s. Se pidió `snippet_start_ms` y `snippet_duration_ms` opcionales en `POST /reviews` y `PUT /reviews/{id}`, y en `Review` (también en el feed), con `null` si no hay fragmento. Las reglas: solo con `target_type = song`; duración de 5000 a 30000; inicio ≥ 0; inicio + duración ≤ `duration_ms`; los dos juntos o ninguno; `400` con mensaje en español.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Qué escucha quien no tiene Premium | El fragmento **solo suena con Premium** (Web Playback SDK). Sin Premium, `SnippetPlayer` muestra que hay que vincular la cuenta (o se oculta) | Sonar la vista previa de Deezer con un aviso; limitar el picker a los 30 s de Deezer |
+| Quién puede elegir el fragmento | Cualquier autor; si el picker funciona sin audio para quien no tiene Premium lo decide el frontend | Solo con Spotify vinculado (el backend no sabe si la cuenta es Premium) |
+| PUT sin los campos | Reemplaza: omitirlos quita el fragmento, igual que `title` | Omitir = conservar y `null` = quitar |
+| Fragmento en álbum o artista | `400` | Ignorarlo sin error |
+| Dónde se validan las reglas | En el servicio y, las fijas, también como `CHECK` en `reviews`. La regla contra `duration_ms` solo en el servicio, porque depende de otra tabla | Solo en el servicio |
+
+Además:
+
+- **Por qué no la vista previa:** la de PLAY-01 es un tramo fijo de 30 s que elige Deezer, y Deezer no dice en qué segundo empieza. No se puede recortar al fragmento del autor, y hacerla pasar por él sería engañoso. Por eso la dependencia con PLAY-01 queda solo en lo visual (el mismo aviso de vincular la cuenta).
+- **Canción sin duración:** el fragmento se rechaza con `400`. Hoy todas las canciones del catálogo tienen `duration_ms`.
+- **Precisión:** se aceptan milisegundos enteros. Un número con decimales es `400 "solicitud inválida"`.
+
+#### Contrato de la API
+
+`POST /api/v1/reviews` y `PUT /api/v1/reviews/{id}`, campos nuevos:
+
+```json
+{
+  "target_type": "song",
+  "target_id": "612504",
+  "content": "…",
+  "snippet_start_ms": 60000,
+  "snippet_duration_ms": 30000
+}
+```
+
+`Review` (en `POST`, `PUT`, `GET /reviews`, `/reviews/{id}`, `/reviews/my`, `/feed`, `/users/me/saved-reviews` y `/users/{id}/reviews`) trae siempre los dos campos, `null` sin fragmento:
+
+```json
+{ "id": "…", "content": "…", "snippet_start_ms": 60000, "snippet_duration_ms": 30000, "…": "…" }
+```
+
+| Caso | Respuesta |
+|---|---|
+| Solo uno de los dos campos | `400 "snippet_start_ms y snippet_duration_ms deben enviarse juntos"` |
+| Reseña de álbum o artista | `400 "el fragmento solo se puede agregar a reseñas de canciones"` |
+| Duración fuera de 5000–30000 | `400 "el fragmento debe durar entre 5 y 30 segundos"` |
+| Inicio negativo | `400 "snippet_start_ms no puede ser negativo"` |
+| Inicio + duración > `duration_ms` | `400 "el fragmento termina después del final de la canción"` |
+| Canción sin `duration_ms` | `400 "no se conoce la duración de la canción; no se puede agregar un fragmento"` |
+| No son enteros | `400 "solicitud inválida"` |
+
+Formato completo en el README (endpoints 18 y 21).
+
+#### Impacto en el frontend
+
+1. `AudioSnippetPicker` envía `snippet_start_ms` y `snippet_duration_ms` en milisegundos; el límite superior del inicio es `target.summary.duration_ms - snippet_duration_ms`.
+2. Al editar, volver a enviar el fragmento para conservarlo: un `PUT` sin los campos lo quita.
+3. `SnippetPlayer` con Premium: `spotify:track:<spotify_id>`, ir a `snippet_start_ms` y pausar a los `snippet_duration_ms`.
+4. Sin Premium: no reproducir `preview_url` como si fuera el fragmento. Mostrar que hay que vincular la cuenta, o ocultar el reproductor.
+5. Con los dos campos en `null`, la tarjeta no muestra "Fragmento · 30 s".
+
+#### Pendiente / fuera de alcance
+
+- El backend no comprueba si el autor puede escuchar la canción al elegir el fragmento: lo decide el frontend.
+
+#### Verificación
+
+- `go test ./...`:
+  - **Servicio:** fragmento guardado y devuelto; límites exactos (5 s, 30 s, terminar justo al final); cada regla con su mensaje (solo uno, muy corto, muy largo, inicio negativo, se pasa del final); `400` en álbum y artista; canción sin duración; `null` en el JSON sin fragmento.
+  - **Edición:** cambiarlo; un PUT inválido no toca nada; omitirlo lo quita; `400` en una reseña de álbum; `403` antes que validar contra la canción.
+  - **Handler:** PUT válido y con `null`, mensajes de `400` y un número no entero.
+- `make test-db`: `TestReviewSnippetsContraPostgres` comprueba que los `CHECK` rechazan cada caso inválido directo contra la tabla, que las 6 consultas de reseñas devuelven el fragmento, y que `UpdateReview` sin él lo quita. La migración, probada en ambos sentidos.
+- Prueba manual contra el servidor local con dos usuarios del seed: reseña de "Flowers" (612504, 200 455 ms) con fragmento de 60 000 + 30 000 → `201`; aparece en Para ti, guardadas, reseñas del usuario, reseñas del objetivo y `/reviews/my`; PUT que se pasa del final → `400`; fragmento en un álbum → `400`; PUT sin fragmento lo quita. La reseña de prueba se borró y se cerraron las sesiones.
+

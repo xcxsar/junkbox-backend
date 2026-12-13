@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/google/uuid"
 
@@ -45,4 +46,8 @@ type ReviewStore interface {
 	CountReviewsByTarget(ctx context.Context, arg sqlc.CountReviewsByTargetParams) (int64, error)
 	UpdateReview(ctx context.Context, arg sqlc.UpdateReviewParams) (int64, error)
 	DeleteReview(ctx context.Context, id uuid.UUID) (int64, error)
+	// GetSongDuration y GetReviewSong validan el fragmento (REV-03) al
+	// publicar y al editar. sql.ErrNoRows si no existen.
+	GetSongDuration(ctx context.Context, id int32) (sql.NullInt32, error)
+	GetReviewSong(ctx context.Context, id uuid.UUID) (sqlc.GetReviewSongRow, error)
 }

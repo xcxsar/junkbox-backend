@@ -1052,6 +1052,10 @@ Publica la reseña del usuario sobre una canción, un álbum o un artista. Se pu
 - `target_id` (string, obligatorio): el mismo formato que en el endpoint 15.
 - `title` (string, opcional): máximo 200 caracteres. Si se omite o va vacío, la reseña queda sin título.
 - `content` (string, obligatorio): de 5 a 5000 caracteres, sin contar los espacios de los extremos (se recortan).
+- `snippet_start_ms` y `snippet_duration_ms` (enteros, opcionales; REV-03): el fragmento de la canción que eligió el autor ("Elige tus 30 segundos").
+  - Solo con `target_type = "song"`.
+  - Van juntos o ninguno; `null` equivale a omitirlos.
+  - La duración va de `5000` a `30000`, el inicio es `>= 0` y el inicio más la duración no puede pasar de `duration_ms` de la canción.
 
 ```bash
 curl -i -X POST http://localhost:8080/api/v1/reviews \
@@ -1090,6 +1094,8 @@ curl -i -X POST http://localhost:8080/api/v1/reviews \
   },
   "title": "Excelente pieza",
   "content": "Una interpretación magnífica y un ritmo impecable.",
+  "snippet_start_ms": null,
+  "snippet_duration_ms": null,
   "rating_score": 4.5,
   "likes_count": 0,
   "comments_count": 0,
@@ -1108,6 +1114,17 @@ curl -i -X POST http://localhost:8080/api/v1/reviews \
 ```
 
 `likes_count` y `comments_count` cuentan los Me gusta y los comentarios visibles (endpoints 26 y 27). `liked_by_me`, `saved_by_me` (26.1) y `following_author` son del usuario que hace la petición. Cuántas veces se guardó una reseña no se expone: guardar es privado. `updated_at` solo cambia al editar la reseña, no con Me gusta, comentarios ni guardados. Los endpoints 18, 19, 20, 21 y 24 devuelven este mismo objeto.
+
+`snippet_start_ms` y `snippet_duration_ms` son el fragmento de la reseña, o `null` los dos si no tiene. También llegan en `/reviews/my`, el feed, las guardadas y las reseñas de un usuario. **Cómo se reproduce:** solo con Spotify Premium (Web Playback SDK: ir a `snippet_start_ms` y pausar al cumplirse `snippet_duration_ms`). Sin Premium, el fragmento no suena: la vista previa de 30 s (PLAY-01) es un tramo fijo que elige Deezer, no el que eligió el autor.
+
+**Errores del fragmento (`400`):**
+- `"snippet_start_ms y snippet_duration_ms deben enviarse juntos"`
+- `"el fragmento solo se puede agregar a reseñas de canciones"`
+- `"el fragmento debe durar entre 5 y 30 segundos"`
+- `"snippet_start_ms no puede ser negativo"`
+- `"el fragmento termina después del final de la canción"`
+- `"no se conoce la duración de la canción; no se puede agregar un fragmento"`
+- `"solicitud inválida"` si no son enteros.
 
 ---
 
@@ -1208,7 +1225,7 @@ curl -s "http://localhost:8080/api/v1/reviews/my?target_type=song&target_id=1092
 ---
 
 #### 21. Editar Reseña (`PUT /api/v1/reviews/{id}`)
-Reemplaza el título y el contenido de una reseña, con las mismas reglas que el endpoint 18. Si se omite `title`, la reseña queda sin título. Solo puede editarla su autor (`403` en otro caso).
+Reemplaza el título, el contenido y el fragmento de una reseña, con las mismas reglas que el endpoint 18. Si se omite `title`, la reseña queda sin título; si se omiten `snippet_start_ms` y `snippet_duration_ms`, se quita el fragmento. Para conservarlo, hay que volver a enviarlo. Solo puede editarla su autor (`403` en otro caso).
 
 ```bash
 curl -i -X PUT http://localhost:8080/api/v1/reviews/f5000000-0000-0000-0000-000000000001 \

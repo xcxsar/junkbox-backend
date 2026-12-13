@@ -32,8 +32,10 @@ func (h *ReviewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	review, err := h.reviews.Create(r.Context(), claims.UserID, req.TargetType, req.TargetID, services.ReviewInput{
-		Title:   req.Title,
-		Content: req.Content,
+		Title:             req.Title,
+		Content:           req.Content,
+		SnippetStartMs:    req.SnippetStartMs,
+		SnippetDurationMs: req.SnippetDurationMs,
 	})
 	if err != nil {
 		writeServiceError(w, err)
@@ -124,8 +126,10 @@ func (h *ReviewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	review, err := h.reviews.Update(r.Context(), claims.UserID, id, services.ReviewInput{
-		Title:   req.Title,
-		Content: req.Content,
+		Title:             req.Title,
+		Content:           req.Content,
+		SnippetStartMs:    req.SnippetStartMs,
+		SnippetDurationMs: req.SnippetDurationMs,
 	})
 	if err != nil {
 		writeServiceError(w, err)

@@ -129,6 +129,9 @@ type fakeReviews struct {
 	lastList   sqlc.ListReviewsByTargetParams
 	lastViewer uuid.UUID
 	total      int64
+	// durations es duration_ms por canción (REV-03); una canción ausente
+	// no existe.
+	durations map[int32]sql.NullInt32
 }
 
 func newFakeReviews() *fakeReviews {
@@ -143,6 +146,7 @@ func (f *fakeReviews) CreateReview(_ context.Context, arg sqlc.CreateReviewParam
 	f.rows[id] = sqlc.GetReviewByIDRow{
 		ID: id, UserID: arg.UserID, SongID: arg.SongID, AlbumID: arg.AlbumID, ArtistID: arg.ArtistID,
 		Title: arg.Title, Content: arg.Content, AuthorUsername: "autor",
+		SnippetStartMs: arg.SnippetStartMs, SnippetDurationMs: arg.SnippetDurationMs,
 	}
 	return id, nil
 }
@@ -199,8 +203,25 @@ func (f *fakeReviews) UpdateReview(_ context.Context, arg sqlc.UpdateReviewParam
 		return 0, nil
 	}
 	r.Title, r.Content = arg.Title, arg.Content
+	r.SnippetStartMs, r.SnippetDurationMs = arg.SnippetStartMs, arg.SnippetDurationMs
 	f.rows[arg.ID] = r
 	return 1, nil
+}
+
+func (f *fakeReviews) GetSongDuration(_ context.Context, id int32) (sql.NullInt32, error) {
+	d, ok := f.durations[id]
+	if !ok {
+		return sql.NullInt32{}, sql.ErrNoRows
+	}
+	return d, nil
+}
+
+func (f *fakeReviews) GetReviewSong(_ context.Context, id uuid.UUID) (sqlc.GetReviewSongRow, error) {
+	r, ok := f.rows[id]
+	if !ok {
+		return sqlc.GetReviewSongRow{}, sql.ErrNoRows
+	}
+	return sqlc.GetReviewSongRow{SongID: r.SongID, DurationMs: f.durations[r.SongID.Int32]}, nil
 }
 
 func (f *fakeReviews) DeleteReview(_ context.Context, id uuid.UUID) (int64, error) {

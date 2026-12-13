@@ -4037,3 +4037,33 @@ Todas las canciones traen `preview_url: string | null`, el enlace estable `{PUBL
 - **Migración:** probada en ambos sentidos.
 - **Prueba manual con Deezer real:** `302` en 0,57 s la primera vez y 0,02 s desde la caché; el MP3 responde `200 audio/mpeg`; sin ISRC → `404`; al pasar el límite → `429`.
 
+## 32. REV-03: Fragmento de la Reseña
+
+Las reseñas de canciones pueden llevar `snippet_start_ms` y `snippet_duration_ms`, el fragmento que eligió el autor ("Elige tus 30 segundos"). Contrato en el README (endpoints 18 y 21) y decisiones en [`docs/solicitudes.md` (REV-03)](docs/solicitudes.md).
+
+**Migración (`20261213000030_review_snippets.sql`):** `snippet_start_ms INT` y `snippet_duration_ms INT` en `reviews`, con cuatro `CHECK`:
+- `reviews_snippet_together`: los dos nulos o los dos con valor.
+- `reviews_snippet_song_only`: solo con `song_id`.
+- `reviews_snippet_start`: `>= 0`.
+- `reviews_snippet_duration`: `BETWEEN 5000 AND 30000`.
+
+Que el fragmento termine antes del final de la canción depende de `song_metadata.duration_ms` y se valida solo en el servicio.
+
+**Queries:**
+- `CreateReview` y `UpdateReview` reciben los dos campos (`sqlc.narg`). `UpdateReview` los reemplaza: sin ellos, el fragmento se quita.
+- Las 6 consultas que devuelven reseñas (`GetReviewByID` y `ListReviewsByTarget` en `reviews.sql`, y `ListPopularFeed`, `ListFollowingFeed`, `ListSavedReviews` y `ListUserReviews` en `feed.sql`) traen las dos columnas justo después de `popularity_score`. Así las conversiones `sqlc.ListReviewsByTargetRow(r)` siguen compilando; `ListSavedReviews`, que se convierte campo por campo, los copia a mano.
+- Nuevas: `GetSongDuration` (al publicar) y `GetReviewSong` (canción y duración de una reseña, al editar).
+
+**Servicio (`services/review_snippet.go`):**
+1. `snippetShape` valida lo que no depende de la canción: que vayan juntos, la duración y el inicio.
+2. `Create`: después de la forma, rechaza un fragmento con `target_type` distinto de `song` antes de resolver el objetivo. Luego `checkSnippetForSong` compara con `duration_ms`.
+3. `Update`: forma, después `checkOwner` (el `403` va antes que leer la canción) y luego `checkSnippetForReview`, que rechaza reseñas sin `song_id`.
+4. `snippetFitsSong` suma en `int64` para que inicio + duración no desborde, y rechaza una canción sin duración.
+- `domain.Review` gana `SnippetStartMs` y `SnippetDurationMs` (`*int32`, siempre en el JSON) y `reviewFromRow` los copia. Los DTO los reciben como `*int32`: un número con decimales falla al decodificar (`400 "solicitud inválida"`).
+
+**Verificación:**
+- **Unitarias:** `review_snippet_test.go` (cada regla, límites exactos, álbum y artista, canción sin duración, edición, quitar al omitir, `403` primero) y `TestFragmentoDeResenaHTTP`.
+- **Contra PostgreSQL:** `TestReviewSnippetsContraPostgres` (los `CHECK` directo contra la tabla; las 6 consultas devuelven el fragmento; `UpdateReview` sin él lo quita).
+- **Migración:** probada en ambos sentidos.
+- **Prueba manual** con dos usuarios del seed: reseña con fragmento visible en Para ti, guardadas, reseñas del usuario, del objetivo y `/reviews/my`; `400` al pasarse del final y en un álbum; PUT sin fragmento lo quita. Datos de prueba borrados.
+

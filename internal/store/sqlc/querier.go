@@ -72,6 +72,8 @@ type Querier interface {
 	// columnas: el servicio convierte todas las filas a ListReviewsByTargetRow.
 	// liked_by_me, saved_by_me y following_author son del usuario que pide
 	// (viewer_id).
+	// Los dos campos del fragmento (REV-03) van juntos o ninguno; los CHECK de
+	// reviews lo garantizan.
 	CreateReview(ctx context.Context, arg CreateReviewParams) (uuid.UUID, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	DeleteComment(ctx context.Context, id uuid.UUID) (int64, error)
@@ -160,7 +162,14 @@ type Querier interface {
 	GetReviewByID(ctx context.Context, arg GetReviewByIDParams) (GetReviewByIDRow, error)
 	GetReviewLikesCount(ctx context.Context, id uuid.UUID) (int32, error)
 	GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	// GetReviewSong devuelve la canción reseñada y su duración, para validar el
+	// fragmento al editar (REV-03). song_id es NULL en reseñas de álbumes o
+	// artistas.
+	GetReviewSong(ctx context.Context, id uuid.UUID) (GetReviewSongRow, error)
 	GetSongByTrackID(ctx context.Context, trackID sql.NullString) (GetSongByTrackIDRow, error)
+	// GetSongDuration devuelve la duración de una canción, para validar el
+	// fragmento al publicar una reseña (REV-03).
+	GetSongDuration(ctx context.Context, id int32) (sql.NullInt32, error)
 	// RATE-01: reparto de votos por media estrella de un objetivo, para el
 	// detalle. Usa los índices parciales (objetivo, user_id). El servicio
 	// calcula count y average con estas mismas filas para que siempre cuadren
@@ -429,6 +438,7 @@ type Querier interface {
 	// al artista como consultado aunque Spotify no tenga imagen.
 	UpdateArtistEnrichment(ctx context.Context, arg UpdateArtistEnrichmentParams) (sql.NullString, error)
 	UpdateComment(ctx context.Context, arg UpdateCommentParams) (int64, error)
+	// UpdateReview reemplaza título, contenido y fragmento (omitirlos los quita).
 	UpdateReview(ctx context.Context, arg UpdateReviewParams) (int64, error)
 	UpdateSongAudioFeaturesAndEmbedding(ctx context.Context, arg UpdateSongAudioFeaturesAndEmbeddingParams) (int64, error)
 	UpdateSpotifyLinkTokens(ctx context.Context, arg UpdateSpotifyLinkTokensParams) error

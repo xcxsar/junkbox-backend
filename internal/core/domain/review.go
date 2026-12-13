@@ -108,21 +108,25 @@ type ReviewAuthor struct {
 // mismo objetivo (nil si no calificó). CommentsCount cuenta los comentarios
 // visibles (raíces y respuestas). LikedByMe, SavedByMe y FollowingAuthor
 // son del usuario que pide. Cuántas veces se guardó no se expone: guardar es
-// privado (REV-01).
+// privado (REV-01). SnippetStartMs y SnippetDurationMs son el fragmento que
+// eligió el autor (REV-03), solo en reseñas de canciones; los dos son nil si
+// no hay fragmento.
 type Review struct {
-	ID              uuid.UUID    `json:"id"`
-	Target          TargetRef    `json:"target"`
-	Title           *string      `json:"title"`
-	Content         string       `json:"content"`
-	RatingScore     *float64     `json:"rating_score"`
-	LikesCount      int32        `json:"likes_count"`
-	CommentsCount   int32        `json:"comments_count"`
-	LikedByMe       bool         `json:"liked_by_me"`
-	SavedByMe       bool         `json:"saved_by_me"`
-	FollowingAuthor bool         `json:"following_author"`
-	Author          ReviewAuthor `json:"author"`
-	CreatedAt       time.Time    `json:"created_at"`
-	UpdatedAt       time.Time    `json:"updated_at"`
+	ID                uuid.UUID    `json:"id"`
+	Target            TargetRef    `json:"target"`
+	Title             *string      `json:"title"`
+	Content           string       `json:"content"`
+	SnippetStartMs    *int32       `json:"snippet_start_ms"`
+	SnippetDurationMs *int32       `json:"snippet_duration_ms"`
+	RatingScore       *float64     `json:"rating_score"`
+	LikesCount        int32        `json:"likes_count"`
+	CommentsCount     int32        `json:"comments_count"`
+	LikedByMe         bool         `json:"liked_by_me"`
+	SavedByMe         bool         `json:"saved_by_me"`
+	FollowingAuthor   bool         `json:"following_author"`
+	Author            ReviewAuthor `json:"author"`
+	CreatedAt         time.Time    `json:"created_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
 	// SavedAt es cuándo la guardó el usuario; solo en el listado de
 	// guardados (REV-01).
 	SavedAt *time.Time `json:"saved_at,omitempty"`

@@ -54,6 +54,12 @@ func (s *mineStore) UpdateReview(context.Context, sqlc.UpdateReviewParams) (int6
 	return 1, nil
 }
 func (s *mineStore) DeleteReview(context.Context, uuid.UUID) (int64, error) { return 1, nil }
+func (s *mineStore) GetSongDuration(context.Context, int32) (sql.NullInt32, error) {
+	return sql.NullInt32{Int32: 200000, Valid: true}, nil
+}
+func (s *mineStore) GetReviewSong(context.Context, uuid.UUID) (sqlc.GetReviewSongRow, error) {
+	return sqlc.GetReviewSongRow{SongID: sql.NullInt32{Int32: 7, Valid: true}, DurationMs: sql.NullInt32{Int32: 200000, Valid: true}}, nil
+}
 
 // songResolver resuelve canciones con id numérico; el resto es 404 o 400.
 type songResolver struct{}
@@ -117,5 +123,43 @@ func TestMiResenaHTTP(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &conflict)
 	if rec.Code != http.StatusConflict || conflict["review_id"] != store.id.String() || !strings.Contains(conflict["error"], "edítala con PUT") {
 		t.Errorf("409: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// REV-03: el fragmento viaja en el JSON de POST y PUT y sus errores son 400
+// con mensaje en español.
+func TestFragmentoDeResenaHTTP(t *testing.T) {
+	owner := uuid.New()
+	store := &mineStore{owner: owner, id: uuid.New()}
+	svc := services.NewReviewService(store, songResolver{}, nil)
+	h := NewRouter(RouterOptions{Auth: &AuthHandler{}, Reviews: NewReviewHandler(svc), JWT: staticJWT{userID: owner}})
+
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer valid")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	put := "/api/v1/reviews/" + store.id.String()
+	cases := []struct {
+		name, method, path, body string
+		code                     int
+		msg                      string
+	}{
+		{"PUT válido", http.MethodPut, put, `{"content":"la mía","snippet_start_ms":1000,"snippet_duration_ms":30000}`, 200, ""},
+		{"PUT con null", http.MethodPut, put, `{"content":"la mía","snippet_start_ms":null,"snippet_duration_ms":null}`, 200, ""},
+		{"PUT muy corto", http.MethodPut, put, `{"content":"la mía","snippet_start_ms":0,"snippet_duration_ms":3000}`, 400, "el fragmento debe durar entre 5 y 30 segundos"},
+		{"PUT se pasa del final", http.MethodPut, put, `{"content":"la mía","snippet_start_ms":190000,"snippet_duration_ms":30000}`, 400, "el fragmento termina después del final de la canción"},
+		{"POST solo uno", http.MethodPost, "/api/v1/reviews", `{"target_type":"song","target_id":"7","content":"otra reseña","snippet_start_ms":0}`, 400, "snippet_start_ms y snippet_duration_ms deben enviarse juntos"},
+		{"no entero", http.MethodPut, put, `{"content":"la mía","snippet_start_ms":1.5,"snippet_duration_ms":10000}`, 400, "solicitud inválida"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := send(c.method, c.path, c.body)
+			if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.msg) {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }

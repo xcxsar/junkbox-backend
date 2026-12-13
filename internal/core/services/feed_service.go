@@ -174,6 +174,7 @@ func (s *FeedService) Saved(ctx context.Context, viewerID uuid.UUID, rawCursor s
 			Title: r.Title, Content: r.Content, LikesCount: r.LikesCount, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 			AuthorUsername: r.AuthorUsername, AuthorDisplayName: r.AuthorDisplayName, AuthorAvatarUrl: r.AuthorAvatarUrl,
 			RatingScore: r.RatingScore, CommentsCount: r.CommentsCount, PopularityScore: r.PopularityScore,
+			SnippetStartMs: r.SnippetStartMs, SnippetDurationMs: r.SnippetDurationMs,
 			LikedByMe: r.LikedByMe, SavedByMe: r.SavedByMe, FollowingAuthor: r.FollowingAuthor,
 		}
 	}

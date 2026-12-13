@@ -44,6 +44,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     TRUE::bool AS following_author
@@ -82,6 +83,8 @@ type ListFollowingFeedRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -120,6 +123,8 @@ func (q *Queries) ListFollowingFeed(ctx context.Context, arg ListFollowingFeedPa
 			&i.RatingScore,
 			&i.CommentsCount,
 			&i.PopularityScore,
+			&i.SnippetStartMs,
+			&i.SnippetDurationMs,
 			&i.LikedByMe,
 			&i.SavedByMe,
 			&i.FollowingAuthor,
@@ -147,6 +152,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
@@ -191,6 +197,8 @@ type ListPopularFeedRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -241,6 +249,8 @@ func (q *Queries) ListPopularFeed(ctx context.Context, arg ListPopularFeedParams
 			&i.RatingScore,
 			&i.CommentsCount,
 			&i.PopularityScore,
+			&i.SnippetStartMs,
+			&i.SnippetDurationMs,
 			&i.LikedByMe,
 			&i.SavedByMe,
 			&i.FollowingAuthor,
@@ -267,6 +277,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     TRUE::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author,
@@ -309,6 +320,8 @@ type ListSavedReviewsRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -349,6 +362,8 @@ func (q *Queries) ListSavedReviews(ctx context.Context, arg ListSavedReviewsPara
 			&i.RatingScore,
 			&i.CommentsCount,
 			&i.PopularityScore,
+			&i.SnippetStartMs,
+			&i.SnippetDurationMs,
 			&i.LikedByMe,
 			&i.SavedByMe,
 			&i.FollowingAuthor,
@@ -376,6 +391,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
@@ -422,6 +438,8 @@ type ListUserReviewsRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -463,6 +481,8 @@ func (q *Queries) ListUserReviews(ctx context.Context, arg ListUserReviewsParams
 			&i.RatingScore,
 			&i.CommentsCount,
 			&i.PopularityScore,
+			&i.SnippetStartMs,
+			&i.SnippetDurationMs,
 			&i.LikedByMe,
 			&i.SavedByMe,
 			&i.FollowingAuthor,

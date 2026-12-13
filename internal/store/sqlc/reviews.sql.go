@@ -36,21 +36,24 @@ func (q *Queries) CountReviewsByTarget(ctx context.Context, arg CountReviewsByTa
 
 const createReview = `-- name: CreateReview :one
 
-INSERT INTO reviews (user_id, song_id, album_id, artist_id, title, content)
+INSERT INTO reviews (user_id, song_id, album_id, artist_id, title, content, snippet_start_ms, snippet_duration_ms)
 VALUES (
     $1, $2::int, $3::uuid,
-    $4::uuid, $5, $6
+    $4::uuid, $5, $6,
+    $7::int, $8::int
 )
 RETURNING id
 `
 
 type CreateReviewParams struct {
-	UserID   uuid.UUID      `json:"user_id"`
-	SongID   sql.NullInt32  `json:"song_id"`
-	AlbumID  *uuid.UUID     `json:"album_id"`
-	ArtistID *uuid.UUID     `json:"artist_id"`
-	Title    sql.NullString `json:"title"`
-	Content  string         `json:"content"`
+	UserID            uuid.UUID      `json:"user_id"`
+	SongID            sql.NullInt32  `json:"song_id"`
+	AlbumID           *uuid.UUID     `json:"album_id"`
+	ArtistID          *uuid.UUID     `json:"artist_id"`
+	Title             sql.NullString `json:"title"`
+	Content           string         `json:"content"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 }
 
 // Reseñas (Fase 4). Una por usuario y objetivo; el índice único parcial
@@ -62,6 +65,8 @@ type CreateReviewParams struct {
 // columnas: el servicio convierte todas las filas a ListReviewsByTargetRow.
 // liked_by_me, saved_by_me y following_author son del usuario que pide
 // (viewer_id).
+// Los dos campos del fragmento (REV-03) van juntos o ninguno; los CHECK de
+// reviews lo garantizan.
 func (q *Queries) CreateReview(ctx context.Context, arg CreateReviewParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, createReview,
 		arg.UserID,
@@ -70,6 +75,8 @@ func (q *Queries) CreateReview(ctx context.Context, arg CreateReviewParams) (uui
 		arg.ArtistID,
 		arg.Title,
 		arg.Content,
+		arg.SnippetStartMs,
+		arg.SnippetDurationMs,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -97,6 +104,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
@@ -129,6 +137,8 @@ type GetReviewByIDRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -154,6 +164,8 @@ func (q *Queries) GetReviewByID(ctx context.Context, arg GetReviewByIDParams) (G
 		&i.RatingScore,
 		&i.CommentsCount,
 		&i.PopularityScore,
+		&i.SnippetStartMs,
+		&i.SnippetDurationMs,
 		&i.LikedByMe,
 		&i.SavedByMe,
 		&i.FollowingAuthor,
@@ -170,6 +182,41 @@ func (q *Queries) GetReviewOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, 
 	var user_id uuid.UUID
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const getReviewSong = `-- name: GetReviewSong :one
+SELECT r.song_id, s.duration_ms
+FROM reviews r
+LEFT JOIN song_metadata s ON s.id = r.song_id
+WHERE r.id = $1
+`
+
+type GetReviewSongRow struct {
+	SongID     sql.NullInt32 `json:"song_id"`
+	DurationMs sql.NullInt32 `json:"duration_ms"`
+}
+
+// GetReviewSong devuelve la canción reseñada y su duración, para validar el
+// fragmento al editar (REV-03). song_id es NULL en reseñas de álbumes o
+// artistas.
+func (q *Queries) GetReviewSong(ctx context.Context, id uuid.UUID) (GetReviewSongRow, error) {
+	row := q.db.QueryRowContext(ctx, getReviewSong, id)
+	var i GetReviewSongRow
+	err := row.Scan(&i.SongID, &i.DurationMs)
+	return i, err
+}
+
+const getSongDuration = `-- name: GetSongDuration :one
+SELECT duration_ms FROM song_metadata WHERE id = $1
+`
+
+// GetSongDuration devuelve la duración de una canción, para validar el
+// fragmento al publicar una reseña (REV-03).
+func (q *Queries) GetSongDuration(ctx context.Context, id int32) (sql.NullInt32, error) {
+	row := q.db.QueryRowContext(ctx, getSongDuration, id)
+	var duration_ms sql.NullInt32
+	err := row.Scan(&duration_ms)
+	return duration_ms, err
 }
 
 const getUserReviewIDByTarget = `-- name: GetUserReviewIDByTarget :one
@@ -211,6 +258,7 @@ SELECT
     u.avatar_url AS author_avatar_url,
     rat.score AS rating_score,
     r.comments_count, r.popularity_score,
+    r.snippet_start_ms, r.snippet_duration_ms,
     EXISTS (SELECT 1 FROM review_likes l WHERE l.review_id = r.id AND l.user_id = $1)::bool AS liked_by_me,
     EXISTS (SELECT 1 FROM review_saves sv WHERE sv.review_id = r.id AND sv.user_id = $1)::bool AS saved_by_me,
     EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.followee_id = r.user_id)::bool AS following_author
@@ -251,6 +299,8 @@ type ListReviewsByTargetRow struct {
 	RatingScore       *float64       `json:"rating_score"`
 	CommentsCount     int32          `json:"comments_count"`
 	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 	LikedByMe         bool           `json:"liked_by_me"`
 	SavedByMe         bool           `json:"saved_by_me"`
 	FollowingAuthor   bool           `json:"following_author"`
@@ -289,6 +339,8 @@ func (q *Queries) ListReviewsByTarget(ctx context.Context, arg ListReviewsByTarg
 			&i.RatingScore,
 			&i.CommentsCount,
 			&i.PopularityScore,
+			&i.SnippetStartMs,
+			&i.SnippetDurationMs,
 			&i.LikedByMe,
 			&i.SavedByMe,
 			&i.FollowingAuthor,
@@ -308,18 +360,29 @@ func (q *Queries) ListReviewsByTarget(ctx context.Context, arg ListReviewsByTarg
 
 const updateReview = `-- name: UpdateReview :execrows
 UPDATE reviews
-SET title = $1, content = $2
-WHERE id = $3
+SET title = $1, content = $2,
+    snippet_start_ms = $3::int,
+    snippet_duration_ms = $4::int
+WHERE id = $5
 `
 
 type UpdateReviewParams struct {
-	Title   sql.NullString `json:"title"`
-	Content string         `json:"content"`
-	ID      uuid.UUID      `json:"id"`
+	Title             sql.NullString `json:"title"`
+	Content           string         `json:"content"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
+	ID                uuid.UUID      `json:"id"`
 }
 
+// UpdateReview reemplaza título, contenido y fragmento (omitirlos los quita).
 func (q *Queries) UpdateReview(ctx context.Context, arg UpdateReviewParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateReview, arg.Title, arg.Content, arg.ID)
+	result, err := q.db.ExecContext(ctx, updateReview,
+		arg.Title,
+		arg.Content,
+		arg.SnippetStartMs,
+		arg.SnippetDurationMs,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

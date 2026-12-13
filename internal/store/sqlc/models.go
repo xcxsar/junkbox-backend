@@ -216,19 +216,21 @@ type RefreshToken struct {
 }
 
 type Review struct {
-	ID              uuid.UUID      `json:"id"`
-	UserID          uuid.UUID      `json:"user_id"`
-	SongID          sql.NullInt32  `json:"song_id"`
-	AlbumID         *uuid.UUID     `json:"album_id"`
-	ArtistID        *uuid.UUID     `json:"artist_id"`
-	Title           sql.NullString `json:"title"`
-	Content         string         `json:"content"`
-	LikesCount      int32          `json:"likes_count"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	CommentsCount   int32          `json:"comments_count"`
-	SavesCount      int32          `json:"saves_count"`
-	PopularityScore sql.NullInt32  `json:"popularity_score"`
+	ID                uuid.UUID      `json:"id"`
+	UserID            uuid.UUID      `json:"user_id"`
+	SongID            sql.NullInt32  `json:"song_id"`
+	AlbumID           *uuid.UUID     `json:"album_id"`
+	ArtistID          *uuid.UUID     `json:"artist_id"`
+	Title             sql.NullString `json:"title"`
+	Content           string         `json:"content"`
+	LikesCount        int32          `json:"likes_count"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	CommentsCount     int32          `json:"comments_count"`
+	SavesCount        int32          `json:"saves_count"`
+	PopularityScore   sql.NullInt32  `json:"popularity_score"`
+	SnippetStartMs    sql.NullInt32  `json:"snippet_start_ms"`
+	SnippetDurationMs sql.NullInt32  `json:"snippet_duration_ms"`
 }
 
 type ReviewComment struct {
