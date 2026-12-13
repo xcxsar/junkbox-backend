@@ -134,3 +134,20 @@ type EmbeddingStore interface {
 type EmbeddingQueue interface {
 	Enqueue(jobs ...domain.EmbeddingJob)
 }
+
+// PreviewProvider resuelve la vista previa de 30 s de una canción (Deezer,
+// PLAY-01). Devuelve domain.ErrPreviewNotFound si la canción no existe en
+// el proveedor o no tiene vista previa (definitivo); cualquier otro error
+// es temporal (red, 5xx, cuota) y, si implementa RetryAfterError, indica
+// cuánto esperar.
+type PreviewProvider interface {
+	PreviewByISRC(ctx context.Context, isrc string) (domain.Preview, error)
+	PreviewByID(ctx context.Context, deezerID int64) (domain.Preview, error)
+}
+
+// PreviewStore son las queries de la caché de vistas previas.
+type PreviewStore interface {
+	GetTrackPreview(ctx context.Context, arg sqlc.GetTrackPreviewParams) (sqlc.GetTrackPreviewRow, error)
+	SaveTrackPreview(ctx context.Context, arg sqlc.SaveTrackPreviewParams) error
+	MarkTrackPreviewNotFound(ctx context.Context, id int32) error
+}

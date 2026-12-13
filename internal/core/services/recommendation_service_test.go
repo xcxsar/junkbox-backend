@@ -319,3 +319,24 @@ func TestHomeTraeCalificaciones(t *testing.T) {
 	checkRatings(t, "ítem calificado", items[0].Ratings, 5, avgp(4.6))
 	checkRatings(t, "ítem sin calificar", items[1].Ratings, 0, nil)
 }
+
+func TestHomeLlenaPreviewURL(t *testing.T) {
+	con := similarRow(7, "pop")
+	con.HasPreview = true
+	store := &fakeRecommendationStore{
+		popular: []sqlc.ListPopularTracksRow{sqlc.ListPopularTracksRow(con), sqlc.ListPopularTracksRow(similarRow(8, "pop"))},
+	}
+	svc := NewRecommendationService(store, SearchEnrichment{}, "")
+	svc.SetPreviewLinks(NewPreviewLinks("https://api.junkbox.app"))
+	feed, err := svc.Home(context.Background(), uuid.New(), 0, "")
+	if err != nil {
+		t.Fatalf("Home: %v", err)
+	}
+	items := feed.Sections[0].Items
+	if items[0].PreviewURL == nil || *items[0].PreviewURL != "https://api.junkbox.app/api/v1/music/tracks/7/preview" {
+		t.Errorf("con vista previa: %v", items[0].PreviewURL)
+	}
+	if items[1].PreviewURL != nil {
+		t.Errorf("sin vista previa: %v", *items[1].PreviewURL)
+	}
+}

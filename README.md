@@ -114,6 +114,8 @@ cp .env.template .env
 - `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` (opcionales; se definen las dos o ninguna): credenciales de la app en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), usadas con el flujo OAuth2 Client Credentials. Sin ellas, la búsqueda solo consulta el catálogo local.
 - `SPOTIFY_LINK_CLIENT_ID` / `SPOTIFY_LINK_CLIENT_SECRET` / `SPOTIFY_LINK_REDIRECT_URI` / `SPOTIFY_TOKEN_KEYS` (opcionales; las cuatro o ninguna): vinculación de la cuenta de Spotify del usuario para el Web Playback SDK (SPOT-01, endpoints 36 a 39). Es una app de Spotify aparte, con `SPOTIFY_LINK_REDIRECT_URI` registrada tal cual en su panel (en local `http://127.0.0.1:8080/api/v1/spotify/callback`; Spotify no acepta `localhost`) y, en Development Mode, cada cuenta añadida en *User Management*. `SPOTIFY_TOKEN_KEYS` son claves AES-256 `id:hex` (`echo "v1:$(openssl rand -hex 32)"`) que cifran los tokens guardados; la primera cifra y todas descifran. Sin estas variables, esas rutas responden `503`.
 - `FREQBLOG_API_KEY` (opcional): clave de [FreqBlog](https://freqblog.com), de donde salen los audio features de las canciones importadas desde Spotify. Spotify cerró `/v1/audio-features` para apps nuevas en noviembre de 2024. Sin la clave, esas canciones quedan sin embedding (`pending_embedding: true`). El plan gratuito incluye 1.000 canciones resueltas al mes.
+- `DEEZER_ENABLED` (opcional, por defecto `true`) / `DEEZER_API_URL` (opcional, por defecto `https://api.deezer.com`): vista previa de 30 s desde la API pública de Deezer, sin credenciales (PLAY-01, endpoint 42). Con `false`, `preview_url` sale siempre `null` y la ruta de la vista previa no se monta.
+- `PREVIEW_IP_LIMIT` (opcional, por defecto `60`): peticiones por minuto y por IP que admite la ruta pública de la vista previa (`GET /api/v1/music/tracks/{id}/preview`). `0` desactiva el límite. Detrás de un proxy, requiere `TRUSTED_PROXIES`.
 - `SEARCH_FALLBACK_THRESHOLD` (opcional, por defecto `0.8`): puntaje mínimo (`strict_word_similarity`, mayor que 0 y hasta 1) del mejor resultado local para no consultar Spotify.
 - `SEARCH_ENRICH_BUDGET` (opcional, por defecto `2s`): cuánto espera la búsqueda a Spotify para completar las imágenes de artista y las portadas que faltan. Lo que no termina a tiempo lo completa un worker en segundo plano.
 - `CORS_ALLOWED_ORIGINS` (opcional, por defecto `http://localhost:5173`): orígenes del frontend, separados por coma, que pueden llamar a la API desde el navegador. Cada uno debe ser `http(s)://host[:puerto]` exacto, sin `/` final ni comodines; cualquier otro origen se rechaza.
@@ -123,7 +125,7 @@ cp .env.template .env
 - `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan los perfiles acústicos de todos los usuarios, que usan las sugerencias (`GET /api/v1/users/suggestions`). Las sugerencias de cada usuario se recalculan al pedirlas, según su frecuencia de recomendaciones (PREF-02).
 - `USERNAME_CHANGE_COOLDOWN` (opcional, por defecto `720h` = 30 días): tiempo mínimo entre dos cambios de username (`PATCH /api/v1/users/me`). `0` desactiva el límite. El primer cambio siempre se permite.
 - `FRONTEND_URL` (opcional, por defecto el primer origen de `CORS_ALLOWED_ORIGINS`): origen del frontend al que apuntan los enlaces de los correos (`/restablecer-contrasena#token=…` y `/verificar-correo#token=…`).
-- `PUBLIC_BASE_URL` (opcional): origen público del backend, `http(s)://host[:puerto]` sin ruta (en local `http://localhost:8080`; en Render, la URL `https://….onrender.com` del servicio). Con él se arman las URL absolutas de las fotos de perfil subidas (USER-06, endpoint 41). Sin ella, `POST /users/me/avatar` responde `503`; las fotos ya guardadas se siguen sirviendo. Si se cambia de dominio, las URL guardadas en `users.avatar_url` siguen apuntando al anterior.
+- `PUBLIC_BASE_URL` (opcional): origen público del backend, `http(s)://host[:puerto]` sin ruta (en local `http://localhost:8080`; en Render, la URL `https://….onrender.com` del servicio). Con él se arman las URL absolutas de las fotos de perfil subidas (USER-06, endpoint 41). Sin ella, `POST /users/me/avatar` responde `503`; las fotos ya guardadas se siguen sirviendo. Si se cambia de dominio, las URL guardadas en `users.avatar_url` siguen apuntando al anterior. También arma el `preview_url` de las canciones (PLAY-01): sin ella, sale siempre `null`.
 - `PASSWORD_RESET_TTL` / `EMAIL_VERIFICATION_TTL` (opcionales, por defecto `30m` y `24h`): vigencia de los enlaces de recuperación y de verificación.
 - `MAIL_DRIVER` (opcional, por defecto `log`): `log` escribe los correos en la consola sin enviarlos; `smtp` los envía con la configuración `SMTP_*`.
 - `MAIL_FROM` (obligatorio con `smtp`): remitente, p. ej. `JunkBox <no-reply@tu-dominio>`.
@@ -351,6 +353,7 @@ El backend utiliza tokens de acceso **JWT HS256** (15 minutos de vigencia) con c
 | `POST` | `/api/v1/auth/email/verify/resend` | Bearer | Reenvío del enlace de verificación |
 | `GET` | `/api/v1/music/search` | Bearer | Búsqueda difusa en catálogo local con fallback a Spotify |
 | `GET` | `/api/v1/music/tracks/{id}` | Bearer | Detalle de canción, métricas acústicas y estado de embedding |
+| `GET`/`HEAD` | `/api/v1/music/tracks/{id}/preview` | No | Redirige (302) al MP3 de la vista previa de 30 s (Deezer) |
 | `GET` | `/api/v1/music/artists/{id}` | Bearer | Detalle de artista |
 | `GET` | `/api/v1/music/artists/{id}/tracks` | Bearer | Canciones del artista, completadas con Spotify si faltan |
 | `GET` | `/api/v1/music/artists/{id}/albums` | Bearer | Álbumes y sencillos del artista |
@@ -712,7 +715,8 @@ curl -i -X GET "http://localhost:8080/api/v1/music/search?q=Grain%20Dan%20Telfer
       "duration_ms": 352307,
       "has_embedding": true,
       "pending_embedding": false,
-      "ratings": { "count": 0, "average": null }
+      "ratings": { "count": 0, "average": null },
+      "preview_url": null
     }
   ]
 }
@@ -815,9 +819,12 @@ curl -i -X GET "http://localhost:8080/api/v1/music/tracks/2qSkXiYOKEzfk3vhRpIQUR
     "count": 2,
     "average": 4.25,
     "distribution": { "0.5": 0, "1": 0, "1.5": 0, "2": 0, "2.5": 0, "3": 0, "3.5": 0, "4": 1, "4.5": 1, "5": 0 }
-  }
+  },
+  "preview_url": "https://junkbox-api.onrender.com/api/v1/music/tracks/1159765/preview"
 }
 ```
+
+`preview_url` es la vista previa de 30 s (PLAY-01, endpoint 42). Sale en todas las canciones: búsqueda, discografía, pistas de un álbum, `/home`, `target.summary` y este detalle.
 
 ---
 
@@ -1949,6 +1956,34 @@ curl -s -X POST http://localhost:8080/api/v1/users/me/avatar \
 - `503`: falta `PUBLIC_BASE_URL`.
 
 **Servir la foto (`GET /api/v1/avatars/{id}.jpg|png`):** es pública (sin token) y responde con `Cache-Control: public, max-age=31536000, immutable`, porque cada subida tiene una URL distinta. Responde `404` si la foto se reemplazó, se quitó o la extensión no coincide.
+
+#### 42. Vista Previa de 30 s (`GET /api/v1/music/tracks/{id}/preview`)
+Redirige al MP3 de 30 s de la canción en Deezer (PLAY-01). Es para quien no vinculó Spotify o no tiene Premium: el reproductor lo pone en un `<audio>` del navegador.
+
+- **`preview_url`:** todas las canciones (búsqueda, discografía, pistas de un álbum, `/home`, `target.summary` y el detalle) traen `preview_url: string | null`, que es esta ruta: `{PUBLIC_BASE_URL}/api/v1/music/tracks/{id}/preview`. Es `null` si la canción no tiene ISRC o ya se sabe que Deezer no la tiene. Los listados no consultan Deezer: una canción con ISRC que nunca se ha reproducido sale con enlace.
+- **Enlace estable:** el MP3 de Deezer lleva una firma que caduca en unos 15 minutos; esta ruta no caduca. El backend guarda el enlace firmado y lo renueva al caducar.
+- **Sin token:** `<audio src>` no envía `Authorization`. Tiene un límite por IP (`PREVIEW_IP_LIMIT`, 60 por minuto por defecto).
+- **Canciones del CSV:** la mayoría aún no tiene ISRC. Lo reciben al enlazarse con Spotify, cosa que la búsqueda, el detalle y `/home` ya hacen; desde ahí la canción sale con `preview_url`.
+- Acepta el id local o el ID de Spotify, y también `HEAD`.
+
+```bash
+curl -I http://localhost:8080/api/v1/music/tracks/612504/preview
+```
+
+**Respuesta (`302 Found`):**
+```
+Location: https://cdnt-preview.dzcdn.net/api/1/1/c/a/1/0/ca19f338….mp3?hdnea=exp=…
+Cache-Control: no-store
+```
+
+**Errores** (JSON estándar):
+- `400 "id debe ser un entero positivo o un ID de Spotify"`.
+- `404 "esta canción no tiene vista previa"`: sin ISRC o Deezer no la tiene. Después de un `404` así, esa canción sale con `preview_url: null`.
+- `404 "no encontrado"`: la canción no existe.
+- `429`: superó el límite por IP. Incluye `Retry-After`.
+- `503 "la vista previa no está disponible; vuelve a intentarlo en unos segundos"`: Deezer no respondió. Incluye `Retry-After`. No se guarda nada; el siguiente intento vuelve a consultar.
+
+`<audio>` solo dispara `error`, sin el código. Para distinguir "no disponible" de "inténtalo después", el frontend puede hacer antes `fetch(preview_url, { method: "HEAD", redirect: "manual" })`: una respuesta `opaqueredirect` significa que hay vista previa; `404` y `503` llegan con su código.
 
 ---
 

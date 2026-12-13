@@ -70,7 +70,14 @@ type MusicService struct {
 	// desactivados.
 	resolver *ArtistResolver
 	syncJobs ports.CatalogSyncStore
+	// previews arma preview_url (PLAY-01); en cero, sale null.
+	previews PreviewLinks
 	now      func() time.Time
+}
+
+// SetPreviewLinks activa preview_url en las canciones (PLAY-01).
+func (s *MusicService) SetPreviewLinks(l PreviewLinks) {
+	s.previews = l
 }
 
 // NewMusicService crea el servicio. provider y queue pueden ser nil (sin
@@ -151,6 +158,9 @@ func (s *MusicService) Search(ctx context.Context, query, searchType string, lim
 	}
 
 	s.enrichResults(ctx, &final)
+	if tracks, ok := final.results.([]domain.Track); ok {
+		s.previews.fill(tracks)
+	}
 	return &domain.SearchResult{Source: source, Query: query, Type: searchType, Count: final.count, Results: final.results}, nil
 }
 
@@ -240,6 +250,7 @@ func trackResults(rows []sqlc.SearchTracksTrigramRow) localResults {
 			HasEmbedding:     r.HasEmbedding,
 			PendingEmbedding: r.PendingEmbedding,
 			Ratings:          ratingStats(r.RatingsCount, r.AvgRating),
+			HasPreview:       r.HasPreview,
 		}
 		artists[i] = r.ArtistSpotifyID.String
 		jobs = append(jobs, trackEnrichmentState{
@@ -371,6 +382,7 @@ func (s *MusicService) trackDetail(ctx context.Context, arg sqlc.GetTrackParams)
 		ArtistEnrichAttempts: r.ArtistEnrichAttempts,
 	}.jobs())
 	if !ok {
+		s.previews.fillOne(&detail.Track)
 		return detail, nil
 	}
 	// Al enlazarla cambian album_id y artist_id: se relee la fila para
@@ -387,6 +399,7 @@ func (s *MusicService) trackDetail(ctx context.Context, arg sqlc.GetTrackParams)
 	tracks := []domain.Track{detail.Track}
 	applyTrackEnrichment(tracks, []string{r.ArtistSpotifyID.String}, got)
 	detail.Track = tracks[0]
+	s.previews.fillOne(&detail.Track)
 	return detail, nil
 }
 
@@ -406,6 +419,7 @@ func trackDetailFromRow(r sqlc.GetTrackRow) *domain.TrackDetail {
 			DurationMs:       int32Ptr(r.DurationMs),
 			HasEmbedding:     r.HasEmbedding,
 			PendingEmbedding: r.PendingEmbedding,
+			HasPreview:       r.HasPreview,
 		},
 		ArtistID: r.ArtistID,
 		AlbumID:  r.AlbumID,
@@ -547,8 +561,10 @@ func (s *MusicService) GetAlbum(ctx context.Context, id string) (*domain.Album, 
 			HasEmbedding:     t.HasEmbedding,
 			PendingEmbedding: t.PendingEmbedding,
 			Ratings:          ratingStats(t.RatingsCount, t.AvgRating),
+			HasPreview:       t.HasPreview,
 		}
 	}
+	s.previews.fill(album.Tracks)
 	return &album, nil
 }
 

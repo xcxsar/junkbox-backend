@@ -618,8 +618,10 @@ Se implementó `GET /api/v1/users/suggestions` con el contrato propuesto. `reaso
 
 ### HOME-06 · Vista previa de audio
 
-- **Estado:** Descartada · **Fecha:** 2026-11-16
+- **Estado:** Descartada · **Fecha:** 2026-11-16 · **Revertida por PLAY-01 (2026-12-12)**
 - **Responsable:** Backend y Producto
+
+> El 2026-12-12 el propietario decidió dar 30 s de cada canción a quien no vincula Spotify o no tiene Premium. `preview_url` se añadió con Deezer como fuente; ver PLAY-01.
 
 #### Qué se pidió
 
@@ -2152,3 +2154,88 @@ Con eso, además, no hay ningún endpoint del catálogo sin autenticación. Todo
 #### Verificación
 
 - Sin cambios de código.
+
+---
+
+### PLAY-01 · Vista previa de 30 s
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend
+
+#### Qué se pidió
+
+Quien no vincula Spotify o no tiene Premium no podía escuchar nada. El propietario decidió dar 30 s de cada canción, con el aviso "Requieres vincular tu cuenta para escuchar la canción completa". Se pidió `preview_url: string | null` en `TrackSummary` (búsqueda, discografía, pistas de un álbum, `/home` y `target.summary`) y en `TrackDetail`, con la API pública de Deezer por ISRC como fuente (`GET https://api.deezer.com/track/isrc:{isrc}`, campo `preview`). Los enlaces de Deezer caducan.
+
+Revierte HOME-06, que había descartado el campo.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Qué URL va en `preview_url` | Enlace estable del backend, `/api/v1/music/tracks/{id}/preview`, que redirige (302) al MP3 de Deezer | Enlace directo de Deezer (caduca en ~15 min, y el frontend puede guardar `/home` más tiempo); híbrido |
+| Cuándo se consulta Deezer | Solo al reproducir. Los listados devuelven el enlace si la canción tiene ISRC y no está marcada como "no encontrada" (optimista) | Verificar en los listados con el presupuesto de las imágenes; verificar después con un worker |
+| Qué se guarda | `deezer_id`, el enlace firmado y su caducidad (leída de la firma) en `song_metadata`; se renueva al caducar | Solo `deezer_id` (una llamada por lectura); caché en memoria |
+| "No encontrada" | Definitivo: `preview_status = not_found` y `preview_url: null` desde entonces | Reintentar cada 30 días; tope de intentos |
+| Error de red, 5xx o cuota de Deezer | No se guarda nada; responde 503 y el siguiente intento vuelve a consultar | Contar como intento fallido |
+| Canciones sin ISRC | Nada nuevo: el enlace con Spotify que ya hacen la búsqueda, el detalle y `/home` guarda el ISRC, y desde ahí sale el enlace | Buscar en Deezer por artista y título (puede elegir otra versión); dejarlas en `null` |
+| Autenticación de la ruta | Pública (`<audio src>` no envía `Authorization`), con límite por IP | Token firmado en la URL (volvería a caducar); cookie de sesión |
+| Respuestas de error | `404` sin vista previa, `503` con `Retry-After` si Deezer falla, JSON estándar | `404` para todo |
+| Identificador y caché HTTP | Id local o de Spotify; el 302 lleva `Cache-Control: no-store` | Caché hasta la caducidad de la firma |
+| Límite por IP | 60 por minuto por defecto (`PREVIEW_IP_LIMIT`), en memoria | Solo el limitador global hacia Deezer |
+| Configuración | Activo por defecto (`DEEZER_ENABLED`, `DEEZER_API_URL`) y limitador saliente de 40 peticiones cada 5 s (Deezer admite 50) | Desactivado salvo que se defina la URL |
+
+Además:
+
+- **El aviso lo pone el frontend.** El backend no sabe si el usuario reproduce con Spotify; `preview_url` sale igual para todos.
+- **Coincidencias simultáneas:** varias reproducciones de la misma canción comparten una sola consulta a Deezer (`singleflight`), que no se cancela si el primero en pedirla se va.
+- **Renovación:** un enlace guardado que caduca en menos de 2 minutos se renueva, por `deezer_id` y, si Deezer ya no tiene ese id, por ISRC.
+
+#### Contrato de la API
+
+Todas las canciones (búsqueda, `GET /music/artists/{id}/tracks`, pistas de `GET /music/albums/{id}`, `/home`, `target.summary` y `GET /music/tracks/{id}`) traen el campo nuevo, siempre presente:
+
+```json
+{
+  "id": 612504,
+  "track_name": "Flowers",
+  "…": "…",
+  "preview_url": "https://junkbox-api.onrender.com/api/v1/music/tracks/612504/preview"
+}
+```
+
+`GET|HEAD /api/v1/music/tracks/{id}/preview` (sin token; id local o de Spotify):
+
+| Caso | Respuesta |
+|---|---|
+| Hay vista previa | `302` a `https://cdnt-preview.dzcdn.net/….mp3?hdnea=exp=…`, `Cache-Control: no-store` |
+| Sin ISRC o Deezer no la tiene | `404 "esta canción no tiene vista previa"` |
+| La canción no existe | `404 "no encontrado"` |
+| id inválido | `400` |
+| Deezer no responde | `503` con `Retry-After` |
+| Más de `PREVIEW_IP_LIMIT` por minuto desde la misma IP | `429` con `Retry-After` |
+
+Formato completo en el README (endpoint 42).
+
+#### Impacto en el frontend
+
+1. Cuando no hay Spotify (sin vincular o sin Premium) y `preview_url` no es `null`, reproducir `preview_url` en un `<audio>` y mostrar "Requieres vincular tu cuenta para escuchar la canción completa".
+2. Con `preview_url: null`, ocultar o deshabilitar la reproducción.
+3. Si Deezer no tiene la canción, el primer intento recibe `404` y el `<audio>` dispara `error`: mostrar "no disponible". Desde ese momento la canción sale con `preview_url: null`.
+4. Para distinguir `404` de `503` antes de reproducir: `fetch(preview_url, { method: "HEAD", redirect: "manual" })`; `opaqueredirect` = hay vista previa.
+5. No guardar el destino del 302: caduca en unos 15 minutos. Usar siempre `preview_url`.
+
+#### Pendiente / fuera de alcance
+
+- **Cobertura:** hoy solo 321 de 1 160 440 canciones del catálogo tienen ISRC (las del CSV no lo traen). La cobertura crece a medida que las canciones se enlazan con Spotify al mostrarse. Si hace falta antes, se puede pensar en un relleno por lotes aparte, con cuidado de la cuota de Spotify.
+- **Términos de Deezer:** la API pública no pide credenciales; conviene revisar sus condiciones de uso (atribución, uso comercial) antes de producción.
+- `preview_url` necesita `PUBLIC_BASE_URL`; sin ella sale `null` (el servidor lo avisa al arrancar).
+
+#### Verificación
+
+- `go test ./...`:
+  - **Cliente de Deezer:** enlace y caducidad leídos de la firma, `error.code 800` y `preview: ""` como "no encontrada", cuota (código 4), servicio ocupado (700) y HTTP 5xx como errores temporales con su `Retry-After`.
+  - **Servicio:** primera consulta por ISRC, caché vigente sin llamar a Deezer, renovación por `deezer_id`, vuelta al ISRC si el id desapareció, "no encontrada" marcada, error temporal sin guardar nada, sin ISRC o ya marcada sin llamar a Deezer, enlace sin caducidad no queda vigente.
+  - **`preview_url`:** en la búsqueda local, el respaldo de Spotify, la canción del CSV recién enlazada (en la misma respuesta), el detalle, `target.summary`, las pistas del álbum y `/home`; `null` sin `PUBLIC_BASE_URL`; `has_preview` no sale en el JSON.
+  - **Endpoint:** 302 con `no-store` por GET y HEAD sin token, 404 (dos casos), 503 con `Retry-After`, 400, y límite por IP compartido entre GET y HEAD.
+- `make test-db`: `TestTrackPreviewsContraPostgres` comprueba `has_preview` sin consultar, encontrada, no encontrada y sin ISRC, y que marcar "no encontrada" borra la caché. La migración, probada en ambos sentidos.
+- Prueba manual con el servidor local y Deezer real: "Flowers" (612504) → `302` en 0,57 s; la segunda vez, desde la caché, en 0,02 s; el MP3 responde `200 audio/mpeg`; la fila quedó con `deezer_id` y unos 15 minutos de vigencia. Una canción sin ISRC → `404`; al pasar el límite por IP → `429` con `Retry-After`. La fila de prueba se dejó como estaba.

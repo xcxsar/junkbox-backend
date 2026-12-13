@@ -257,6 +257,8 @@ func (f *fakeImporter) ImportTracks(_ context.Context, tracks []domain.ImportedT
 			Track: domain.Track{
 				ID: int32(1000 + i), SpotifyID: t.SpotifyID, TrackName: t.Name, ArtistName: t.Artist.Name, PendingEmbedding: true,
 				AlbumTitle: &title, AlbumImageURL: t.Album.ImageURL, ArtistImageURL: t.Artist.ImageURL,
+				// Como el RETURNING de UpsertSongFromSpotify (PLAY-01).
+				HasPreview: t.ISRC != nil,
 			},
 			ISRC:            t.ISRC,
 			ArtistSpotifyID: t.Artist.SpotifyID,
@@ -1166,4 +1168,126 @@ func TestGetTrackTraeCalificaciones(t *testing.T) {
 		t.Fatalf("GetTrack: %v", err)
 	}
 	checkRatings(t, "detalle", got.Ratings, 2, avgp(4.25))
+}
+
+// --- vista previa (PLAY-01) ---
+
+const previewBase = "https://api.junkbox.app"
+
+func previewOf(t domain.Track) string {
+	if t.PreviewURL == nil {
+		return "<null>"
+	}
+	return *t.PreviewURL
+}
+
+func TestSearchLlenaPreviewURLSinConsultarDeezer(t *testing.T) {
+	f := newMusicFixture(false)
+	f.svc.SetPreviewLinks(NewPreviewLinks(previewBase))
+	con := localTrack("Grain", 1.0)
+	con.HasPreview = true
+	sin := partialTrack(2, "2qSkXiYOKEzfk3vhRpIQUR", "Grain II")
+	f.catalog.tracks = []sqlc.SearchTracksTrigramRow{con, sin}
+
+	res, err := f.svc.Search(context.Background(), "Grain", "track", 0)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	tracks := res.Results.([]domain.Track)
+	if got := previewOf(tracks[0]); got != previewBase+"/api/v1/music/tracks/1/preview" {
+		t.Errorf("con ISRC: preview_url = %s", got)
+	}
+	if got := previewOf(tracks[1]); got != "<null>" {
+		t.Errorf("sin ISRC o no encontrada: preview_url = %s", got)
+	}
+}
+
+func TestSearchSinPreviewLinksDejaNull(t *testing.T) {
+	f := newMusicFixture(false)
+	r := localTrack("Grain", 1.0)
+	r.HasPreview = true
+	f.catalog.tracks = []sqlc.SearchTracksTrigramRow{r}
+	res, err := f.svc.Search(context.Background(), "Grain", "track", 0)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if got := previewOf(res.Results.([]domain.Track)[0]); got != "<null>" {
+		t.Errorf("preview_url = %s, esperaba null", got)
+	}
+}
+
+func TestSearchSpotifyFallbackTraePreviewURL(t *testing.T) {
+	f := newMusicFixture(true)
+	f.svc.SetPreviewLinks(NewPreviewLinks(previewBase))
+	res, err := f.svc.Search(context.Background(), "Espresso Sabrina Carpenter", "track", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if got := previewOf(res.Results.([]domain.Track)[0]); got != previewBase+"/api/v1/music/tracks/1000/preview" {
+		t.Errorf("preview_url = %s", got)
+	}
+}
+
+// Enlazar una canción del CSV con Spotify trae su ISRC: la vista previa
+// sale en la misma respuesta si el enlace terminó dentro del presupuesto.
+func TestSearchEnlazarCancionDelCSVActivaLaVistaPrevia(t *testing.T) {
+	f := newMusicFixture(true)
+	f.svc.SetPreviewLinks(NewPreviewLinks(previewBase))
+	f.catalog.tracks = []sqlc.SearchTracksTrigramRow{localTrack("Grain", 1.0)} // sin ISRC
+	isrc := "USUM72401994"
+	f.metadata.tracks[trackA] = domain.ImportedTrack{
+		SpotifyID: trackA, Name: "Grain", ISRC: &isrc,
+		Artist: domain.ImportedArtist{SpotifyID: artistB, Name: "Dan Telfer"},
+		Album:  domain.ImportedAlbum{Title: "Grain"},
+	}
+	f.metadata.artists[artistB] = domain.ImportedArtist{SpotifyID: artistB}
+
+	res, err := f.svc.Search(context.Background(), "Grain", "track", 0)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if got := previewOf(res.Results.([]domain.Track)[0]); got != previewBase+"/api/v1/music/tracks/1/preview" {
+		t.Errorf("preview_url = %s", got)
+	}
+}
+
+func TestGetTrackYResumenLlenanPreviewURL(t *testing.T) {
+	f := newMusicFixture(false)
+	f.svc.SetPreviewLinks(NewPreviewLinks(previewBase))
+	f.catalog.track = &sqlc.GetTrackRow{ID: 5, TrackID: sql.NullString{String: trackA, Valid: true}, HasPreview: true, HasEmbedding: true}
+
+	detail, err := f.svc.GetTrack(context.Background(), "5")
+	if err != nil {
+		t.Fatalf("GetTrack: %v", err)
+	}
+	want := previewBase + "/api/v1/music/tracks/5/preview"
+	if got := previewOf(detail.Track); got != want {
+		t.Errorf("detalle: preview_url = %s", got)
+	}
+	summary, err := f.svc.SummarizeTarget(context.Background(), domain.Target{Type: domain.TargetSong, SongID: 5})
+	if err != nil {
+		t.Fatalf("SummarizeTarget: %v", err)
+	}
+	if got := previewOf(*summary.(*domain.Track)); got != want {
+		t.Errorf("target.summary: preview_url = %s", got)
+	}
+}
+
+func TestGetAlbumLlenaPreviewURL(t *testing.T) {
+	f := newMusicFixture(false)
+	f.svc.SetPreviewLinks(NewPreviewLinks(previewBase))
+	f.catalog.album = bboAlbum()
+	f.catalog.album.TracksSyncedAt = sql.NullTime{Time: time.Now(), Valid: true}
+	f.catalog.albumTracks = []sqlc.ListTracksByAlbumRow{{ID: 8, HasPreview: true}, {ID: 9}}
+
+	album, err := f.svc.GetAlbum(context.Background(), f.catalog.album.ID.String())
+	if err != nil {
+		t.Fatalf("GetAlbum: %v", err)
+	}
+	if got := previewOf(album.Tracks[0]); got != previewBase+"/api/v1/music/tracks/8/preview" {
+		t.Errorf("pista con vista previa: %s", got)
+	}
+	if got := previewOf(album.Tracks[1]); got != "<null>" {
+		t.Errorf("pista sin vista previa: %s", got)
+	}
 }

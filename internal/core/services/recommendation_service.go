@@ -39,7 +39,14 @@ type RecommendationService struct {
 	store     ports.RecommendationStore
 	enrich    SearchEnrichment
 	defaultTZ string
-	now       func() time.Time
+	// previews arma preview_url (PLAY-01); en cero, sale null.
+	previews PreviewLinks
+	now      func() time.Time
+}
+
+// SetPreviewLinks activa preview_url en las canciones (PLAY-01).
+func (s *RecommendationService) SetPreviewLinks(l PreviewLinks) {
+	s.previews = l
 }
 
 // NewRecommendationService crea el servicio. enrich es la misma
@@ -273,6 +280,7 @@ func (s *RecommendationService) items(ctx context.Context, rows []sqlc.ListPopul
 			HasEmbedding:     r.HasEmbedding,
 			PendingEmbedding: r.PendingEmbedding,
 			Ratings:          ratingStats(r.RatingsCount, r.AvgRating),
+			HasPreview:       r.HasPreview,
 		}
 		artists[i] = r.ArtistSpotifyID.String
 		jobs = append(jobs, trackEnrichmentState{
@@ -288,6 +296,7 @@ func (s *RecommendationService) items(ctx context.Context, rows []sqlc.ListPopul
 	if got, ok := resolveEnrichment(ctx, s.enrich, jobs); ok {
 		applyTrackEnrichment(tracks, artists, got)
 	}
+	s.previews.fill(tracks)
 
 	items := make([]domain.HomeItem, len(tracks))
 	for i, t := range tracks {

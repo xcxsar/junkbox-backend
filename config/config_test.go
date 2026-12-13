@@ -315,3 +315,42 @@ func TestPublicBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDeezerDefaults(t *testing.T) {
+	setRequired(t)
+	for _, k := range []string{"DEEZER_ENABLED", "DEEZER_API_URL", "PREVIEW_IP_LIMIT"} {
+		t.Setenv(k, "")
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.DeezerEnabled || cfg.DeezerAPIURL != "https://api.deezer.com" || cfg.PreviewIPLimit != 60 {
+		t.Errorf("defaults = %v, %q, %d", cfg.DeezerEnabled, cfg.DeezerAPIURL, cfg.PreviewIPLimit)
+	}
+}
+
+func TestDeezerInvalidos(t *testing.T) {
+	for k, v := range map[string]string{"DEEZER_ENABLED": "quizá", "DEEZER_API_URL": "api.deezer.com", "PREVIEW_IP_LIMIT": "-1"} {
+		t.Run(k, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv(k, v)
+			if _, err := Load(""); err == nil {
+				t.Fatalf("esperaba error con %s=%q", k, v)
+			}
+		})
+	}
+}
+
+func TestDeezerDesactivadoIgnoraURL(t *testing.T) {
+	setRequired(t)
+	t.Setenv("DEEZER_ENABLED", "false")
+	t.Setenv("DEEZER_API_URL", "no-es-url")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DeezerEnabled {
+		t.Error("DEEZER_ENABLED=false debía desactivarlo")
+	}
+}

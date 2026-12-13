@@ -243,6 +243,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		spotify    *domain.SpotifyUnavailableError
 		queueFull  *domain.SyncQueueFullError
 		existing   *domain.ReviewExistsError
+		preview    *domain.PreviewUnavailableError
 	)
 	switch {
 	case errors.As(err, &validation):
@@ -300,6 +301,17 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.As(err, &queueFull):
 		w.Header().Set("Retry-After", strconv.Itoa(max(int(queueFull.RetryAfter.Seconds()), 1)))
 		writeError(w, http.StatusServiceUnavailable, "hay demasiadas sincronizaciones en cola; vuelve a intentarlo en un minuto")
+	case errors.Is(err, domain.ErrPreviewNotFound):
+		writeError(w, http.StatusNotFound, "esta canción no tiene vista previa")
+	case errors.As(err, &preview):
+		// Deezer no respondió: se reintenta cuando indicó, o en 5 s.
+		secs := int(math.Ceil(preview.RetryAfter.Seconds()))
+		if secs <= 0 {
+			secs = 5
+		}
+		log.Printf("vista previa no disponible: %v", err)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeError(w, http.StatusServiceUnavailable, "la vista previa no está disponible; vuelve a intentarlo en unos segundos")
 	case errors.Is(err, domain.ErrMusicProviderUnavailable):
 		writeError(w, http.StatusBadGateway, "servicio de música no disponible")
 	case isDeletedUserFK(err):

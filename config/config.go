@@ -50,6 +50,16 @@ type Config struct {
 	// FreqBlogAPIKey es la clave de FreqBlog para obtener audio features.
 	// Opcional: sin ella no arranca el worker de embeddings.
 	FreqBlogAPIKey string
+
+	// DeezerEnabled activa la vista previa de 30 s desde Deezer (PLAY-01,
+	// default true; la API es pública y no requiere credenciales).
+	DeezerEnabled bool
+	// DeezerAPIURL es la URL base de la API de Deezer (default
+	// https://api.deezer.com).
+	DeezerAPIURL string
+	// PreviewIPLimit son las peticiones por minuto y por IP que admite
+	// GET /music/tracks/{id}/preview (default 60; 0 no limita).
+	PreviewIPLimit int
 	// SearchFallbackThreshold es el puntaje mínimo del mejor resultado
 	// local para no consultar Spotify, en (0, 1] (default 0.8).
 	SearchFallbackThreshold float64
@@ -151,6 +161,7 @@ func Load(envFile string) (*Config, error) {
 		SpotifyClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
 		FreqBlogAPIKey:      os.Getenv("FREQBLOG_API_KEY"),
+		DeezerAPIURL:        strings.TrimRight(strings.TrimSpace(envOr("DEEZER_API_URL", "https://api.deezer.com")), "/"),
 
 		SpotifyLinkClientID:     os.Getenv("SPOTIFY_LINK_CLIENT_ID"),
 		SpotifyLinkClientSecret: os.Getenv("SPOTIFY_LINK_CLIENT_SECRET"),
@@ -233,6 +244,21 @@ func Load(envFile string) (*Config, error) {
 	}
 	cfg.TrustedProxies = trustedProxies
 
+	deezerEnabled, err := boolOr("DEEZER_ENABLED", true)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DeezerEnabled = deezerEnabled
+
+	previewIPLimit, err := intOr("PREVIEW_IP_LIMIT", 60)
+	if err != nil {
+		return nil, err
+	}
+	if previewIPLimit < 0 {
+		return nil, fmt.Errorf("config: PREVIEW_IP_LIMIT no puede ser negativo (%d)", previewIPLimit)
+	}
+	cfg.PreviewIPLimit = previewIPLimit
+
 	smtpPort, err := intOr("SMTP_PORT", 587)
 	if err != nil {
 		return nil, err
@@ -291,6 +317,9 @@ func (c *Config) validate() error {
 		if !validOrigin(origin) {
 			return fmt.Errorf("config: CORS_ALLOWED_ORIGINS contiene un origen inválido (%q): se espera http(s)://host[:puerto], sin ruta ni comodines", origin)
 		}
+	}
+	if c.DeezerEnabled && !validOrigin(c.DeezerAPIURL) {
+		return fmt.Errorf("config: DEEZER_API_URL inválida (%q): se espera http(s)://host[:puerto], sin ruta", c.DeezerAPIURL)
 	}
 	if err := c.validatePublicBaseURL(); err != nil {
 		return err
@@ -469,6 +498,20 @@ func intOr(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("config: %s inválida (%q): %w", key, v, err)
 	}
 	return n, nil
+}
+
+// boolOr parsea un booleano (true/false, 1/0) o devuelve el fallback si la
+// variable no está definida.
+func boolOr(key string, fallback bool) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("config: %s inválida (%q): se espera true o false", key, v)
+	}
+	return b, nil
 }
 
 // floatOr parsea un número decimal o devuelve el fallback si la variable no

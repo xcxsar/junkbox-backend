@@ -81,6 +81,7 @@ func (c *CatalogImporter) importTracks(ctx context.Context, tracks []domain.Impo
 					HasEmbedding:     row.HasEmbedding,
 					PendingEmbedding: row.PendingEmbedding,
 					Ratings:          &domain.RatingStats{Count: row.RatingsCount, Average: row.AvgRating},
+					HasPreview:       row.HasPreview,
 				},
 				ISRC:                 stringPtr(row.Isrc),
 				EmbeddingAttempts:    row.EmbeddingAttempts,

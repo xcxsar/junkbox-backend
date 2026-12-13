@@ -133,7 +133,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN albums al ON al.id = s.album_id
 LEFT JOIN artists ar ON ar.id = s.artist_id
@@ -171,6 +172,7 @@ type ListHomeTracksByIDsRow struct {
 	LinkAttempts         int32          `json:"link_attempts"`
 	RatingsCount         int32          `json:"ratings_count"`
 	AvgRating            *float64       `json:"avg_rating"`
+	HasPreview           bool           `json:"has_preview"`
 }
 
 // ListHomeTracksByIDs rehidrata una selección guardada: las canciones de
@@ -206,6 +208,7 @@ func (q *Queries) ListHomeTracksByIDs(ctx context.Context, arg ListHomeTracksByI
 			&i.LinkAttempts,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 		); err != nil {
 			return nil, err
 		}
@@ -247,7 +250,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM unique_songs u
 JOIN song_metadata s ON s.id = u.id
 LEFT JOIN albums al ON al.id = s.album_id
@@ -282,6 +286,7 @@ type ListPopularTracksRow struct {
 	LinkAttempts         int32          `json:"link_attempts"`
 	RatingsCount         int32          `json:"ratings_count"`
 	AvgRating            *float64       `json:"avg_rating"`
+	HasPreview           bool           `json:"has_preview"`
 }
 
 // ListPopularTracks es el respaldo cuando el usuario no tiene semilla: las
@@ -319,6 +324,7 @@ func (q *Queries) ListPopularTracks(ctx context.Context, arg ListPopularTracksPa
 			&i.LinkAttempts,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 		); err != nil {
 			return nil, err
 		}
@@ -358,7 +364,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM nearest
 JOIN song_metadata s ON s.id = nearest.id
 LEFT JOIN albums al ON al.id = s.album_id
@@ -397,6 +404,7 @@ type RecommendSimilarTracksRow struct {
 	LinkAttempts         int32          `json:"link_attempts"`
 	RatingsCount         int32          `json:"ratings_count"`
 	AvgRating            *float64       `json:"avg_rating"`
+	HasPreview           bool           `json:"has_preview"`
 }
 
 // RecommendSimilarTracks excluye la semilla, sus duplicados (mismo título y
@@ -445,6 +453,7 @@ func (q *Queries) RecommendSimilarTracks(ctx context.Context, arg RecommendSimil
 			&i.LinkAttempts,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 		); err != nil {
 			return nil, err
 		}

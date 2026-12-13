@@ -82,6 +82,11 @@ type SearchResult struct {
 // ArtistImageURL la foto del artista principal; son nil si aún no se
 // conocen. Ratings va en el detalle y en los listados; el resumen de una
 // reseña (target.summary) sale sin él.
+//
+// PreviewURL es el enlace estable de la vista previa de 30 s (PLAY-01):
+// GET /music/tracks/{id}/preview redirige al MP3 de Deezer. Es nil si la
+// canción no tiene ISRC o Deezer no la tiene. HasPreview es lo que dice el
+// catálogo; el servicio arma PreviewURL con él (ver services.PreviewLinks).
 type Track struct {
 	ID               int32        `json:"id"`
 	SpotifyID        string       `json:"spotify_id"`
@@ -97,6 +102,8 @@ type Track struct {
 	HasEmbedding     bool         `json:"has_embedding"`
 	PendingEmbedding bool         `json:"pending_embedding"`
 	Ratings          *RatingStats `json:"ratings,omitempty"`
+	PreviewURL       *string      `json:"preview_url"`
+	HasPreview       bool         `json:"-"`
 }
 
 // TrackDetail es la respuesta de GET /music/tracks/{id}.

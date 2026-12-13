@@ -62,7 +62,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM nearest
 JOIN song_metadata s ON s.id = nearest.id
 LEFT JOIN albums al ON al.id = s.album_id
@@ -101,7 +102,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM unique_songs u
 JOIN song_metadata s ON s.id = u.id
 LEFT JOIN albums al ON al.id = s.album_id
@@ -141,7 +143,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN albums al ON al.id = s.album_id
 LEFT JOIN artists ar ON ar.id = s.artist_id

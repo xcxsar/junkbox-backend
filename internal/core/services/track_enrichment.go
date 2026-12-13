@@ -78,6 +78,8 @@ func applyTrackEnrichment(tracks []domain.Track, artists []string, got enrichmen
 				t.ArtistImageURL = song.ArtistImageURL
 			}
 			artistID = song.ArtistSpotifyID
+			// Enlazarla trae el ISRC (PLAY-01): ya puede tener vista previa.
+			t.HasPreview = t.HasPreview || song.HasPreview
 		}
 		if t.ArtistImageURL == nil {
 			t.ArtistImageURL = got.artistImages[artistID]

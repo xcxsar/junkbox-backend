@@ -3990,3 +3990,50 @@ WebP no se codifica: en Go puro solo se puede leer, y la imagen se compila con `
   - Canción 5, canción 2,5 y álbum 4 → `3`, `3.83`, `1`.
   - Repetir el 5 no cambió nada; pasarlo a 3 → `3.17` y 0 de 5 estrellas.
   - Tras borrar la cuenta, los contadores del resto siguieron cuadrando con `ratings`.
+
+## 31. PLAY-01: Vista Previa de 30 s
+
+Todas las canciones traen `preview_url: string | null`, el enlace estable `{PUBLIC_BASE_URL}/api/v1/music/tracks/{id}/preview`. Esa ruta pública redirige (302) al MP3 de 30 s de Deezer, buscado por ISRC. Contrato en el README (endpoint 42) y decisiones en [`docs/solicitudes.md` (PLAY-01)](docs/solicitudes.md).
+
+**Migración (`20261212000029_track_previews.sql`):** columnas nuevas en `song_metadata`:
+- `deezer_id BIGINT`, `preview_url TEXT`, `preview_expires_at TIMESTAMPTZ`, `preview_checked_at TIMESTAMPTZ`;
+- `preview_status TEXT NOT NULL DEFAULT 'unknown'` con `CHECK IN ('unknown', 'found', 'not_found')`. El default constante no reescribe la tabla.
+
+**Queries:**
+- Las 7 consultas de canciones (`SearchTracksTrigram`, `GetTrack`, `ListTracksByAlbum`, `ListTracksByArtist`, `RecommendSimilarTracks`, `ListPopularTracks`, `ListHomeTracksByIDs`) y el `RETURNING` de `UpsertSongFromSpotify` devuelven `has_preview = isrc IS NOT NULL AND preview_status <> 'not_found'`. En las tres de recomendaciones va en la misma posición, para que la conversión `sqlc.ListPopularTracksRow(r)` siga compilando.
+- `db/queries/previews.sql`: `GetTrackPreview` (id local o de Spotify), `SaveTrackPreview` (marca `found`) y `MarkTrackPreviewNotFound` (borra la caché).
+
+**Listados (`services/preview_service.go`, `PreviewLinks`):**
+- `domain.Track` gana `PreviewURL *string` (`json:"preview_url"`, siempre presente) y `HasPreview bool` (`json:"-"`). Cada conversión de fila copia `HasPreview`.
+- `PreviewLinks.fill` arma `PreviewURL` justo antes de responder: `Search`, `ArtistTracks`, `GetAlbum`, `trackDetail` (que usan `GetTrack` y `SummarizeTarget`) y `RecommendationService.items`. Con base vacía (sin `PUBLIC_BASE_URL` o con `DEEZER_ENABLED=false`) siempre es `nil`.
+- `applyTrackEnrichment` hereda `HasPreview` de la canción recién enlazada con Spotify: una canción del CSV que se enlaza dentro del presupuesto sale con enlace en la misma respuesta.
+
+**Resolución (`PreviewService.Resolve`):**
+1. Lee la fila. Sin ISRC o con `not_found` → `domain.ErrPreviewNotFound`, sin llamar a Deezer.
+2. Si el enlace guardado vence en más de 2 minutos (`previewRefreshMargin`), lo devuelve.
+3. Si no, consulta Deezer dentro de un `singleflight` por canción. Usa `context.WithoutCancel` y un tope de 10 s, para que los demás oyentes no fallen si el primero se va.
+4. Pide por `deezer_id` si lo hay. Si Deezer ya no tiene ese id, o no lo hay, pide por ISRC.
+5. "No encontrada" → `MarkTrackPreviewNotFound`. Cualquier otro error → `*domain.PreviewUnavailableError` con el `Retry-After` del proveedor, sin guardar nada. Éxito → `SaveTrackPreview`; si la firma no traía caducidad, se guarda sin `preview_expires_at` (no queda vigente).
+
+**Cliente (`adapters/secondary/deezer`):**
+- `GET /track/isrc:{isrc}` y `GET /track/{id}`, con timeout de 5 s y un `rate.Limiter` de 40 peticiones cada 5 s (Deezer admite 50 por IP).
+- Deezer responde `200` también a los errores. `error.code 800` o `preview: ""` → `ErrPreviewNotFound`. Los códigos 4 (cuota) y 700 (ocupado) → `APIError` con 5 s de espera. HTTP distinto de 200 → `APIError` con su `Retry-After`.
+- La caducidad sale de `hdnea=exp=<unix>~…` en el enlace (hoy unos 15 minutos).
+
+**HTTP:**
+- `PreviewHandler.Preview` se monta en `GET` y `HEAD /api/v1/music/tracks/{id}/preview`, fuera del grupo con Bearer, y responde `302` con `Cache-Control: no-store`.
+- `middleware.IPRateLimit(PREVIEW_IP_LIMIT)`: un `rate.Limiter` por IP (la que deja `ClientIP`), en memoria, porque hay una sola instancia. Las IP sin actividad en 10 minutos se olvidan. GET y HEAD comparten el mismo limitador.
+- `writeServiceError`: `ErrPreviewNotFound` → `404`; `PreviewUnavailableError` → `503` con `Retry-After` (5 s si Deezer no indicó otro). CORS admite `HEAD`.
+
+**Configuración:** `DEEZER_ENABLED` (default `true`; con `false` la ruta no se monta), `DEEZER_API_URL` (default `https://api.deezer.com`, validada como origen) y `PREVIEW_IP_LIMIT` (default 60; 0 = sin límite; negativo = error). Nuevo `boolOr` en `config`.
+
+**Verificación:**
+- **Unitarias:**
+  - `deezer/client_test.go` (encontrada, no encontrada, errores temporales, caducidad).
+  - `preview_service_test.go` (caché, renovación, vuelta al ISRC, marcado, errores temporales, `PreviewLinks`, forma del JSON).
+  - Pruebas de `preview_url` en `music_service_test.go` y `recommendation_service_test.go`.
+  - `ip_rate_limit_test.go` y `handlers_preview_test.go`.
+- **Contra PostgreSQL:** `TestTrackPreviewsContraPostgres`, dentro de una transacción revertida.
+- **Migración:** probada en ambos sentidos.
+- **Prueba manual con Deezer real:** `302` en 0,57 s la primera vez y 0,02 s desde la caché; el MP3 responde `200 audio/mpeg`; sin ISRC → `404`; al pasar el límite → `429`.
+

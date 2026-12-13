@@ -14,6 +14,7 @@ import (
 	"github.com/xcxsar/junkbox-backend/config"
 	httpapi "github.com/xcxsar/junkbox-backend/internal/adapters/primary/http"
 	chimw "github.com/xcxsar/junkbox-backend/internal/adapters/primary/http/middleware"
+	"github.com/xcxsar/junkbox-backend/internal/adapters/secondary/deezer"
 	"github.com/xcxsar/junkbox-backend/internal/adapters/secondary/freqblog"
 	"github.com/xcxsar/junkbox-backend/internal/adapters/secondary/logmailer"
 	"github.com/xcxsar/junkbox-backend/internal/adapters/secondary/postgres"
@@ -165,9 +166,25 @@ func runServer(cmd *cobra.Command) {
 	if err != nil {
 		fatalf("spotify: %v", err)
 	}
+	// 4c. Vista previa de 30 s desde Deezer (PLAY-01). preview_url es el
+	// enlace estable del backend, que necesita PUBLIC_BASE_URL.
+	var previewHandler *httpapi.PreviewHandler
+	var previewLinks services.PreviewLinks
+	if cfg.DeezerEnabled {
+		previewHandler = httpapi.NewPreviewHandler(services.NewPreviewService(queries, deezer.New(deezer.Config{BaseURL: cfg.DeezerAPIURL})))
+		previewLinks = services.NewPreviewLinks(cfg.PublicBaseURL)
+		if cfg.PublicBaseURL == "" {
+			log.Printf("vista previa: PUBLIC_BASE_URL vacía; preview_url saldrá null")
+		}
+	} else {
+		log.Printf("vista previa: DEEZER_ENABLED=false; preview_url saldrá null")
+	}
+	musicSvc.SetPreviewLinks(previewLinks)
+
 	ratingSvc := services.NewRatingService(queries, musicSvc)
 	reviewSvc := services.NewReviewService(queries, musicSvc, musicSvc)
 	recommendationSvc := services.NewRecommendationService(postgres.NewRecommendationStore(db), enrich, cfg.FeedDefaultTimezone)
+	recommendationSvc.SetPreviewLinks(previewLinks)
 	feedSvc := services.NewFeedService(queries, musicSvc, cfg.FeedDefaultTimezone)
 	socialSvc := services.NewSocialService(queries)
 	commentSvc := services.NewCommentService(queries, postgres.NewCommentRemover(db))
@@ -192,6 +209,8 @@ func runServer(cmd *cobra.Command) {
 		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
 		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
 		Avatars:        httpapi.NewAvatarHandler(avatarSvc),
+		Previews:       previewHandler,
+		PreviewIPLimit: cfg.PreviewIPLimit,
 		Preferences:    httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
 		Spotify:        httpapi.NewSpotifyHandler(spotifyLinkSvc, cfg.FrontendURL),
 		JWT:            jwtManager,

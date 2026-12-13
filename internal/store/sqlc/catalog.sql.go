@@ -349,6 +349,7 @@ SELECT
     al.image_url AS album_image_url,
     ar.image_url AS artist_image_url,
     s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview,
     ar.spotify_id AS artist_spotify_id,
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
@@ -396,6 +397,7 @@ type GetTrackRow struct {
 	ArtistImageUrl       sql.NullString  `json:"artist_image_url"`
 	RatingsCount         int32           `json:"ratings_count"`
 	AvgRating            *float64        `json:"avg_rating"`
+	HasPreview           bool            `json:"has_preview"`
 	ArtistSpotifyID      sql.NullString  `json:"artist_spotify_id"`
 	ArtistEnriched       bool            `json:"artist_enriched"`
 	ArtistEnrichAttempts int32           `json:"artist_enrich_attempts"`
@@ -438,6 +440,7 @@ func (q *Queries) GetTrack(ctx context.Context, arg GetTrackParams) (GetTrackRow
 		&i.ArtistImageUrl,
 		&i.RatingsCount,
 		&i.AvgRating,
+		&i.HasPreview,
 		&i.ArtistSpotifyID,
 		&i.ArtistEnriched,
 		&i.ArtistEnrichAttempts,
@@ -651,7 +654,8 @@ SELECT
     s.popularity, s.duration_ms, s.pending_embedding,
     (s.embedding IS NOT NULL)::bool AS has_embedding,
     ar.image_url AS artist_image_url,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN artists ar ON ar.id = s.artist_id
 WHERE s.album_id = $1
@@ -672,6 +676,7 @@ type ListTracksByAlbumRow struct {
 	ArtistImageUrl   sql.NullString `json:"artist_image_url"`
 	RatingsCount     int32          `json:"ratings_count"`
 	AvgRating        *float64       `json:"avg_rating"`
+	HasPreview       bool           `json:"has_preview"`
 }
 
 func (q *Queries) ListTracksByAlbum(ctx context.Context, albumID *uuid.UUID) ([]ListTracksByAlbumRow, error) {
@@ -697,6 +702,7 @@ func (q *Queries) ListTracksByAlbum(ctx context.Context, albumID *uuid.UUID) ([]
 			&i.ArtistImageUrl,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 		); err != nil {
 			return nil, err
 		}
@@ -724,7 +730,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN albums al ON al.id = s.album_id
 LEFT JOIN artists ar ON ar.id = s.artist_id
@@ -760,6 +767,7 @@ type ListTracksByArtistRow struct {
 	LinkAttempts         int32          `json:"link_attempts"`
 	RatingsCount         int32          `json:"ratings_count"`
 	AvgRating            *float64       `json:"avg_rating"`
+	HasPreview           bool           `json:"has_preview"`
 }
 
 // --- Discografía de un artista (SEARCH-02) ---
@@ -797,6 +805,7 @@ func (q *Queries) ListTracksByArtist(ctx context.Context, arg ListTracksByArtist
 			&i.LinkAttempts,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 		); err != nil {
 			return nil, err
 		}
@@ -1077,6 +1086,7 @@ SELECT
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
     s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview,
     strict_word_similarity(f_unaccent($1::text), f_unaccent(coalesce(s.track_name, '') || ' ' || coalesce(s.artist_name, '')))::float8 AS score,
     (lower(f_unaccent($1::text)) IN (
         lower(f_unaccent(coalesce(s.track_name, ''))),
@@ -1119,6 +1129,7 @@ type SearchTracksTrigramRow struct {
 	LinkAttempts         int32          `json:"link_attempts"`
 	RatingsCount         int32          `json:"ratings_count"`
 	AvgRating            *float64       `json:"avg_rating"`
+	HasPreview           bool           `json:"has_preview"`
 	Score                float64        `json:"score"`
 	Exact                bool           `json:"exact"`
 }
@@ -1172,6 +1183,7 @@ func (q *Queries) SearchTracksTrigram(ctx context.Context, arg SearchTracksTrigr
 			&i.LinkAttempts,
 			&i.RatingsCount,
 			&i.AvgRating,
+			&i.HasPreview,
 			&i.Score,
 			&i.Exact,
 		); err != nil {
@@ -1446,7 +1458,8 @@ RETURNING
     id, track_id, track_name, artist_name, year, genre, popularity, duration_ms,
     isrc, embedding_attempts, pending_embedding,
     (embedding IS NOT NULL)::bool AS has_embedding,
-    ratings_count, avg_rating
+    ratings_count, avg_rating,
+    (isrc IS NOT NULL AND preview_status <> 'not_found')::bool AS has_preview
 `
 
 type UpsertSongFromSpotifyParams struct {
@@ -1479,6 +1492,7 @@ type UpsertSongFromSpotifyRow struct {
 	HasEmbedding      bool           `json:"has_embedding"`
 	RatingsCount      int32          `json:"ratings_count"`
 	AvgRating         *float64       `json:"avg_rating"`
+	HasPreview        bool           `json:"has_preview"`
 }
 
 // Una canción del CSV que ya tiene embedding conserva sus datos históricos;
@@ -1519,6 +1533,7 @@ func (q *Queries) UpsertSongFromSpotify(ctx context.Context, arg UpsertSongFromS
 		&i.HasEmbedding,
 		&i.RatingsCount,
 		&i.AvgRating,
+		&i.HasPreview,
 	)
 	return i, err
 }

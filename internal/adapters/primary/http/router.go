@@ -40,7 +40,13 @@ type RouterOptions struct {
 	// Avatars sube y sirve las fotos de perfil (USER-06). Si es nil, esas
 	// rutas no se montan.
 	Avatars *AvatarHandler
-	JWT     chimw.JWTValidator
+	// Previews redirige a la vista previa de 30 s (PLAY-01). Si es nil, la
+	// ruta no se monta.
+	Previews *PreviewHandler
+	// PreviewIPLimit son las peticiones por minuto y por IP que admite la
+	// ruta pública de vistas previas; 0 no limita.
+	PreviewIPLimit int
+	JWT            chimw.JWTValidator
 	// Revocation comprueba la denylist y el corte global en cada petición
 	// autenticada. Si es nil, se omite la comprobación (tests).
 	Revocation chimw.TokenRevocation
@@ -92,6 +98,14 @@ func NewRouter(opts RouterOptions) http.Handler {
 			// Sin Bearer: las fotos de perfil se ven en perfiles públicos
 			// (<img src>).
 			r.Get("/avatars/{file}", opts.Avatars.Serve)
+		}
+		if opts.Previews != nil {
+			// Sin Bearer: <audio src> no envía Authorization. HEAD permite al
+			// frontend saber de antemano si hay vista previa (302/404/503).
+			// Un solo limitador: GET y HEAD comparten el contador de la IP.
+			preview := chimw.IPRateLimit(opts.PreviewIPLimit)(http.HandlerFunc(opts.Previews.Preview))
+			r.Method(http.MethodGet, "/music/tracks/{id}/preview", preview)
+			r.Method(http.MethodHead, "/music/tracks/{id}/preview", preview)
 		}
 
 		// Endpoints protegidos (logout necesita el access token para
@@ -189,7 +203,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 func corsHandler(origins []string) func(http.Handler) http.Handler {
 	opts := cors.Options{
 		AllowedOrigins: origins,
-		AllowedMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+		AllowedMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowedHeaders: []string{"Authorization", "Content-Type"},
 		MaxAge:         300,
 	}

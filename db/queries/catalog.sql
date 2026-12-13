@@ -32,6 +32,7 @@ SELECT
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
     s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview,
     strict_word_similarity(f_unaccent(sqlc.arg(query)::text), f_unaccent(coalesce(s.track_name, '') || ' ' || coalesce(s.artist_name, '')))::float8 AS score,
     (lower(f_unaccent(sqlc.arg(query)::text)) IN (
         lower(f_unaccent(coalesce(s.track_name, ''))),
@@ -87,6 +88,7 @@ SELECT
     al.image_url AS album_image_url,
     ar.image_url AS artist_image_url,
     s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview,
     ar.spotify_id AS artist_spotify_id,
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
@@ -122,7 +124,8 @@ SELECT
     s.popularity, s.duration_ms, s.pending_embedding,
     (s.embedding IS NOT NULL)::bool AS has_embedding,
     ar.image_url AS artist_image_url,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN artists ar ON ar.id = s.artist_id
 WHERE s.album_id = $1
@@ -146,7 +149,8 @@ SELECT
     (ar.enriched_at IS NOT NULL)::bool AS artist_enriched,
     coalesce(ar.enrich_attempts, 0)::int AS artist_enrich_attempts,
     s.album_id, s.link_attempts,
-    s.ratings_count, s.avg_rating
+    s.ratings_count, s.avg_rating,
+    (s.isrc IS NOT NULL AND s.preview_status <> 'not_found')::bool AS has_preview
 FROM song_metadata s
 LEFT JOIN albums al ON al.id = s.album_id
 LEFT JOIN artists ar ON ar.id = s.artist_id
@@ -267,7 +271,8 @@ RETURNING
     id, track_id, track_name, artist_name, year, genre, popularity, duration_ms,
     isrc, embedding_attempts, pending_embedding,
     (embedding IS NOT NULL)::bool AS has_embedding,
-    ratings_count, avg_rating;
+    ratings_count, avg_rating,
+    (isrc IS NOT NULL AND preview_status <> 'not_found')::bool AS has_preview;
 
 -- --- Enriquecimiento con Spotify (imágenes de artistas y enlace de canciones del CSV) ---
 

@@ -297,6 +297,11 @@ type SongMetadatum struct {
 	NextLinkAttemptAt      sql.NullTime    `json:"next_link_attempt_at"`
 	DiscNumber             sql.NullInt32   `json:"disc_number"`
 	TrackNumber            sql.NullInt32   `json:"track_number"`
+	DeezerID               sql.NullInt64   `json:"deezer_id"`
+	PreviewUrl             sql.NullString  `json:"preview_url"`
+	PreviewExpiresAt       sql.NullTime    `json:"preview_expires_at"`
+	PreviewStatus          string          `json:"preview_status"`
+	PreviewCheckedAt       sql.NullTime    `json:"preview_checked_at"`
 }
 
 type SpotifyLink struct {

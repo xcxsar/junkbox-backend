@@ -83,7 +83,9 @@ func (s *MusicService) ArtistTracks(ctx context.Context, id string, limit int) (
 
 	res := trackResults(rows)
 	s.enrichResults(ctx, &res)
-	return res.results.([]domain.Track), nil
+	tracks := res.results.([]domain.Track)
+	s.previews.fill(tracks)
+	return tracks, nil
 }
 
 // listArtistTracks lee las canciones del artista como filas de búsqueda
@@ -101,6 +103,7 @@ func (s *MusicService) listArtistTracks(ctx context.Context, artistID uuid.UUID,
 			AlbumTitle: r.AlbumTitle, AlbumImageUrl: r.AlbumImageUrl, ArtistImageUrl: r.ArtistImageUrl,
 			ArtistSpotifyID: r.ArtistSpotifyID, ArtistEnriched: r.ArtistEnriched, ArtistEnrichAttempts: r.ArtistEnrichAttempts,
 			AlbumID: r.AlbumID, LinkAttempts: r.LinkAttempts, RatingsCount: r.RatingsCount, AvgRating: r.AvgRating,
+			HasPreview: r.HasPreview,
 		}
 	}
 	return out, nil

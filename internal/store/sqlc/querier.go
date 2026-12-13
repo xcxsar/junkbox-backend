@@ -181,6 +181,11 @@ type Querier interface {
 	// GetTrack acepta el id local o el track_id de Spotify; el otro se pasa
 	// vacío (0 / '') para que solo coincida uno de los dos índices.
 	GetTrack(ctx context.Context, arg GetTrackParams) (GetTrackRow, error)
+	// Vista previa de 30 s desde Deezer (PLAY-01). Ver la migración
+	// 20261212000029_track_previews.sql.
+	// GetTrackPreview acepta el id local o el track_id de Spotify, como
+	// GetTrack; el otro se pasa vacío (0 / '').
+	GetTrackPreview(ctx context.Context, arg GetTrackPreviewParams) (GetTrackPreviewRow, error)
 	GetUserAccessRevocation(ctx context.Context, userID uuid.UUID) (time.Time, error)
 	// GetUserAccessState sirve al middleware: sin filas, el usuario ya no
 	// existe (USER-05: cuenta eliminada) y su token se rechaza; si no,
@@ -331,6 +336,7 @@ type Querier interface {
 	MarkEmbeddingAttemptFailed(ctx context.Context, arg MarkEmbeddingAttemptFailedParams) error
 	// give_up (la canción ya no existe en Spotify) agota los intentos.
 	MarkSongLinkFailed(ctx context.Context, arg MarkSongLinkFailedParams) error
+	MarkTrackPreviewNotFound(ctx context.Context, id int32) error
 	// PruneSpotifyOAuthStates deja al usuario como mucho keep states vigentes
 	// (los más recientes) y borra sus vencidos. Se llama antes de insertar uno
 	// nuevo con keep = límite - 1.
@@ -372,6 +378,7 @@ type Querier interface {
 	RevokeRefreshTokenFamily(ctx context.Context, familyID uuid.UUID) error
 	// REV-01: guardar una reseña (privado). Idempotentes, como los Me gusta.
 	SaveReview(ctx context.Context, arg SaveReviewParams) error
+	SaveTrackPreview(ctx context.Context, arg SaveTrackPreviewParams) error
 	SearchAlbumsTrigram(ctx context.Context, arg SearchAlbumsTrigramParams) ([]SearchAlbumsTrigramRow, error)
 	// Artistas y álbumes también se comparan sin tildes; f_unaccent(name) y
 	// f_unaccent(title || ' ' || artist_name) deben coincidir con los índices
