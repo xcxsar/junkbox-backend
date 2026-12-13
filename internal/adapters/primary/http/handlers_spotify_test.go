@@ -29,10 +29,15 @@ type spotifyFakes struct {
 	links  map[uuid.UUID]sqlc.SpotifyLink
 	// refreshErr es lo que devuelve la renovación.
 	refreshErr error
+	// granted son los permisos que concede ExchangeCode (default
+	// fakeScopes, los que exige RequiredScopes).
+	granted string
 }
 
+const fakeScopes = "streaming user-read-email"
+
 func newSpotifyFakes() *spotifyFakes {
-	return &spotifyFakes{states: map[string]sqlc.InsertSpotifyOAuthStateParams{}, links: map[uuid.UUID]sqlc.SpotifyLink{}}
+	return &spotifyFakes{states: map[string]sqlc.InsertSpotifyOAuthStateParams{}, links: map[uuid.UUID]sqlc.SpotifyLink{}, granted: fakeScopes}
 }
 
 func (f *spotifyFakes) PruneSpotifyOAuthStates(context.Context, sqlc.PruneSpotifyOAuthStatesParams) error {
@@ -57,7 +62,7 @@ func (f *spotifyFakes) ConsumeSpotifyOAuthState(_ context.Context, h string) (sq
 func (f *spotifyFakes) UpsertSpotifyLink(_ context.Context, a sqlc.UpsertSpotifyLinkParams) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.links[a.UserID] = sqlc.SpotifyLink{UserID: a.UserID, AccessTokenEnc: a.AccessTokenEnc, RefreshTokenEnc: a.RefreshTokenEnc, ExpiresAt: a.ExpiresAt}
+	f.links[a.UserID] = sqlc.SpotifyLink{UserID: a.UserID, Scopes: a.Scopes, AccessTokenEnc: a.AccessTokenEnc, RefreshTokenEnc: a.RefreshTokenEnc, ExpiresAt: a.ExpiresAt}
 	return nil
 }
 func (f *spotifyFakes) GetSpotifyLink(_ context.Context, id uuid.UUID) (sqlc.SpotifyLink, error) {
@@ -92,8 +97,9 @@ func (f *spotifyFakes) Open(v, _ string) (string, error) { return v, nil }
 func (f *spotifyFakes) AuthorizeURL(state, challenge string) string {
 	return "https://accounts.spotify.com/authorize?" + url.Values{"state": {state}, "code_challenge": {challenge}}.Encode()
 }
+func (f *spotifyFakes) RequiredScopes() []string { return strings.Fields(fakeScopes) }
 func (f *spotifyFakes) ExchangeCode(context.Context, string, string) (domain.SpotifyTokens, error) {
-	return domain.SpotifyTokens{AccessToken: "acc", RefreshToken: "ref", ExpiresIn: time.Hour}, nil
+	return domain.SpotifyTokens{AccessToken: "acc", RefreshToken: "ref", ExpiresIn: time.Hour, Scope: f.granted}, nil
 }
 func (f *spotifyFakes) RefreshToken(context.Context, string) (domain.SpotifyTokens, error) {
 	return domain.SpotifyTokens{}, f.refreshErr
@@ -172,7 +178,7 @@ func TestSpotifyHTTPFlujoCompleto(t *testing.T) {
 func TestSpotifyHTTPSpotifyCaido(t *testing.T) {
 	userID := uuid.New()
 	f := newSpotifyFakes()
-	f.links[userID] = sqlc.SpotifyLink{UserID: userID, AccessTokenEnc: "a", RefreshTokenEnc: "r", ExpiresAt: time.Now()}
+	f.links[userID] = sqlc.SpotifyLink{UserID: userID, Scopes: fakeScopes, AccessTokenEnc: "a", RefreshTokenEnc: "r", ExpiresAt: time.Now()}
 	f.refreshErr = &domain.SpotifyUnavailableError{RetryAfter: 7 * time.Second, Err: errors.New("503")}
 	h := newSpotifyRouter(services.NewSpotifyLinkService(f, f, f, f), userID)
 
@@ -184,6 +190,37 @@ func TestSpotifyHTTPSpotifyCaido(t *testing.T) {
 	f.refreshErr = &domain.SpotifyUnavailableError{Err: errors.New("timeout")}
 	if rec := spotifyRequest(h, http.MethodGet, "/api/v1/spotify/token", "valid"); rec.Header().Get("Retry-After") != "5" {
 		t.Errorf("sin Retry-After de Spotify se sugieren 5 s: %q", rec.Header().Get("Retry-After"))
+	}
+}
+
+// SPOT-02: un callback sin todos los permisos redirige con reason=failed y
+// no vincula; una vinculación vieja sin ellos da 404 en /token y se borra.
+func TestSpotifyHTTPPermisosIncompletos(t *testing.T) {
+	userID := uuid.New()
+	f := newSpotifyFakes()
+	f.granted = "streaming"
+	h := newSpotifyRouter(services.NewSpotifyLinkService(f, f, f, f), userID)
+
+	rec := spotifyRequest(h, http.MethodGet, "/api/v1/spotify/link", "valid")
+	var body struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	authorize, _ := url.Parse(body.AuthorizeURL)
+	rec = spotifyRequest(h, http.MethodGet, "/api/v1/spotify/callback?code=abc&state="+authorize.Query().Get("state"), "")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != settingsURL+"?reason=failed&spotify=error" {
+		t.Fatalf("callback sin permisos: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(f.links) != 0 {
+		t.Fatal("no debe guardarse una vinculación sin todos los permisos")
+	}
+
+	f.links[userID] = sqlc.SpotifyLink{UserID: userID, Scopes: "streaming", AccessTokenEnc: "a", RefreshTokenEnc: "r", ExpiresAt: time.Now().Add(time.Hour)}
+	if rec := spotifyRequest(h, http.MethodGet, "/api/v1/spotify/token", "valid"); rec.Code != http.StatusNotFound {
+		t.Fatalf("token con vinculación vieja: %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := f.links[userID]; ok {
+		t.Error("la vinculación vieja debe borrarse")
 	}
 }
 

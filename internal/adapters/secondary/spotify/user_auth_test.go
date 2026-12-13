@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestAuthorizeURL(t *testing.T) {
 	q := u.Query()
 	want := map[string]string{
 		"client_id": "link-client", "response_type": "code", "redirect_uri": "http://127.0.0.1:8080/cb",
-		"scope": "streaming user-read-private user-modify-playback-state user-read-playback-state",
+		"scope": "streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state",
 		"state": "st", "code_challenge_method": "S256", "code_challenge": "ch", "show_dialog": "true",
 	}
 	for k, v := range want {
@@ -150,5 +151,25 @@ func TestCurrentUser(t *testing.T) {
 	var unavail *domain.SpotifyUnavailableError
 	if _, err := c.CurrentUser(ctx, "otro"); !errors.As(err, &unavail) {
 		t.Errorf("500: %v", err)
+	}
+}
+
+// SPOT-02: el Web Playback SDK exige streaming, user-read-email y
+// user-read-private; RequiredScopes devuelve UserScopes sin exponer el
+// slice.
+func TestRequiredScopes(t *testing.T) {
+	c := NewUserAuth(UserAuthConfig{})
+	got := c.RequiredScopes()
+	for _, s := range []string{"streaming", "user-read-email", "user-read-private"} {
+		if !slices.Contains(got, s) {
+			t.Errorf("RequiredScopes = %v, falta %q", got, s)
+		}
+	}
+	if !slices.Equal(got, UserScopes) {
+		t.Errorf("RequiredScopes = %v, esperaba UserScopes %v", got, UserScopes)
+	}
+	got[0] = "modificado"
+	if UserScopes[0] == "modificado" {
+		t.Error("RequiredScopes debe devolver una copia")
 	}
 }

@@ -15,10 +15,19 @@ import (
 )
 
 // UserScopes son los permisos que se piden al vincular la cuenta (SPOT-01):
-// streaming para el Web Playback SDK, user-read-private para conocer el
-// producto (Premium) y los de playback para reproducir en el dispositivo
-// del SDK. Añadir uno obliga a cada usuario a vincular de nuevo.
-var UserScopes = []string{"streaming", "user-read-private", "user-modify-playback-state", "user-read-playback-state"}
+// streaming, user-read-email y user-read-private, que el Web Playback SDK
+// exige (sin cualquiera de ellos rechaza el token con "Invalid token
+// scopes.", SPOT-02), y los de playback para reproducir en el dispositivo
+// del SDK.
+//
+// user-read-email está solo porque el SDK lo exige: el backend nunca pide
+// ni guarda el correo de la cuenta de Spotify.
+//
+// Al añadir uno, las vinculaciones anteriores quedan sin él: el callback y
+// GET /spotify/token comparan los permisos concedidos con esta lista
+// (RequiredScopes) y, si falta alguno, no se guarda la vinculación o se
+// borra para que el usuario vuelva a vincular.
+var UserScopes = []string{"streaming", "user-read-email", "user-read-private", "user-modify-playback-state", "user-read-playback-state"}
 
 // UserAuthConfig configura UserAuthClient. AccountsURL, APIURL y HTTPClient
 // son opcionales (se sobreescriben en tests).
@@ -53,6 +62,11 @@ func NewUserAuth(cfg UserAuthConfig) *UserAuthClient {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &UserAuthClient{cfg: cfg, http: httpClient}
+}
+
+// RequiredScopes devuelve una copia de UserScopes.
+func (c *UserAuthClient) RequiredScopes() []string {
+	return append([]string(nil), UserScopes...)
 }
 
 // AuthorizeURL arma la URL de consentimiento. show_dialog=true obliga a

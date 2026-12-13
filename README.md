@@ -1877,7 +1877,7 @@ curl -s http://localhost:8080/api/v1/spotify/link \
 
 **Respuesta (`200 OK`):**
 ```json
-{ "authorize_url": "https://accounts.spotify.com/authorize?client_id=…&response_type=code&redirect_uri=…&scope=streaming+user-read-private+user-modify-playback-state+user-read-playback-state&state=…&code_challenge_method=S256&code_challenge=…&show_dialog=true" }
+{ "authorize_url": "https://accounts.spotify.com/authorize?client_id=…&response_type=code&redirect_uri=…&scope=streaming+user-read-email+user-read-private+user-modify-playback-state+user-read-playback-state&state=…&code_challenge_method=S256&code_challenge=…&show_dialog=true" }
 ```
 
 **Errores:** `401` sin token · `503` si la vinculación no está configurada en el servidor.
@@ -1894,6 +1894,7 @@ Pública: la abre el navegador cuando Spotify redirige tras el consentimiento, s
 | `state` desconocido, usado o vencido (más de 10 min) | `?spotify=error&reason=expired` |
 | La cuenta de Spotify ya está vinculada a otro usuario | `?spotify=error&reason=already_linked` |
 | La cuenta no está en *User Management* de la app (Development Mode) | `?spotify=error&reason=not_allowed` |
+| Spotify no concedió todos los permisos que se piden (SPOT-02) | `?spotify=error&reason=failed` |
 | Cualquier otro fallo (o vinculación sin configurar) | `?spotify=error&reason=failed` |
 
 Las cuentas Free **sí** se vinculan: el backend no puede distinguirlas (Spotify no informa el producto en Development Mode). El reproductor las detecta con el evento `account_error` del SDK.
@@ -1915,7 +1916,7 @@ curl -s http://localhost:8080/api/v1/spotify/token \
 
 **Errores:**
 - `401` sin token.
-- `404`: no hay cuenta vinculada. También si el usuario quitó el acceso desde su cuenta de Spotify: la vinculación se borra y hay que vincular de nuevo.
+- `404`: no hay cuenta vinculada. También si el usuario quitó el acceso desde su cuenta de Spotify, o si la vinculación se hizo antes de que el backend pidiera un permiso que ahora exige (p. ej. `user-read-email`, SPOT-02): en los dos casos la vinculación se borra y hay que vincular de nuevo.
 - `429` con `Retry-After`: más de 30 peticiones por minuto.
 - `503` con `Retry-After`: Spotify no responde (si el token actual aún dura más de 30 s se entrega ese en lugar del error), o la vinculación no está configurada.
 

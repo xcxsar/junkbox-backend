@@ -1708,7 +1708,7 @@ Decisiones tomadas el 2026-12-08 y el 2026-12-09:
 | Dónde | **En el backend**, no en el navegador: el enlace sirve en cualquier dispositivo y el `refresh_token` nunca llega al navegador |
 | Flujo | Authorization Code **con PKCE** y el secreto de la app; `show_dialog=true` para poder elegir otra cuenta al volver a vincular |
 | App de Spotify | Una aparte de la de búsqueda (`SPOTIFY_LINK_*` en `.env`) |
-| Scopes | `streaming user-read-private user-modify-playback-state user-read-playback-state`. Añadir uno más adelante obliga a vincular de nuevo |
+| Scopes | `streaming user-read-private user-modify-playback-state user-read-playback-state`. Añadir uno más adelante obliga a vincular de nuevo (SPOT-02 añadió `user-read-email`) |
 | Cifrado | AES-256-GCM con clave dedicada y rotable (`SPOTIFY_TOKEN_KEYS`); se cifran el access y el refresh token |
 | Cuenta por usuario | Una cuenta de Spotify solo puede estar vinculada a un usuario de Junkbox |
 | Volver a vincular | Permitido: reemplaza la vinculación anterior |
@@ -2416,4 +2416,57 @@ Sin cambios en la API.
 #### Verificación
 
 - `go test ./...`: `TestClientIPByHops` (un proxy, cliente que falsifica la izquierda, conexión desde IP pública, dos proxies, varias cabeceras, sin cabecera, faltan entradas, entrada malformada o vacía, con puerto, IPv6) y `TestTrustedProxyHops` (default, valor válido, negativo, no numérico, decimal, junto con `TRUSTED_PROXIES`). `TestClientIP` sigue igual.
+
+---
+
+### SPOT-02 · Permiso user-read-email al vincular Spotify
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend · Bloqueaba la reproducción en el navegador.
+
+#### Qué se pidió
+
+El Web Playback SDK rechazaba el token con `authentication_error: "Invalid token scopes."`. Spotify exige `streaming`, `user-read-email` y `user-read-private`, y el backend no pedía `user-read-email`. Se pidió agregarlo a `UserScopes` (`internal/adapters/secondary/spotify/user_auth.go`). La solicitud mencionaba `GET /users/me/spotify/token`; la ruta real es `GET /api/v1/spotify/token`.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Vinculaciones hechas sin el permiso | `GET /spotify/token` compara `spotify_links.scopes` con los permisos que se piden. Si falta alguno, borra la vinculación (con la fila bloqueada y volviendo a comprobar) y responde `404`, como cuando el usuario quita el acceso | Que cada usuario desvincule y vuelva a vincular a mano; una migración que borre las filas sin `user-read-email` (solo cubre este permiso) |
+| Callback con permisos incompletos | No se guarda la vinculación; redirige con `?spotify=error&reason=failed` y el detalle va al log | Guardarla igual (el reproductor fallaría después sin una causa clara); un `reason=missing_scopes` nuevo (cambio de contrato) |
+| Privacidad | El backend **nunca** pide ni guarda el correo de la cuenta de Spotify; el permiso está solo porque el SDK lo exige. `TERMS_VERSION` no cambia | Subir `TERMS_VERSION` |
+
+Además:
+
+- **Comparación:** como conjunto. El orden y los espacios de más no importan, y los permisos de más se aceptan. Un campo de permisos vacío en el callback cuenta como incompleto. En la renovación del token sigue igual: si Spotify no devuelve los permisos, se conservan los guardados.
+- **Puerto:** `SpotifyUserAuth` gana `RequiredScopes()`, para que el servicio no dependa del adaptador. Añadir otro permiso en el futuro solo requiere tocar `UserScopes`: las vinculaciones viejas se borran solas al pedir el token.
+
+#### Contrato de la API
+
+Sin cambios de forma. `authorize_url` (`GET /spotify/link`) pide el permiso nuevo:
+
+```text
+scope=streaming+user-read-email+user-read-private+user-modify-playback-state+user-read-playback-state
+```
+
+| Caso | Respuesta |
+|---|---|
+| `GET /spotify/token` con una vinculación hecha sin `user-read-email` | `404 "no tienes una cuenta de Spotify vinculada"`; la vinculación se borra |
+| Callback en el que Spotify no concede todos los permisos | `302` a `/configuracion?spotify=error&reason=failed`, sin vincular |
+
+#### Impacto en el frontend
+
+Ninguno: el `404` de `/spotify/token` y `reason=failed` ya se manejan. El diálogo de Spotify muestra el permiso nuevo (ver el correo de la cuenta).
+
+#### Despliegue
+
+- Sin migraciones ni variables nuevas.
+- Al hacer este cambio no había ninguna vinculación (`spotify_links` vacía en local y en Heroku), así que nadie tiene que volver a vincular. Las que hubiera se borran solas la próxima vez que se pida el token.
+
+#### Verificación
+
+- `go test -race ./...`:
+  - **Adaptador:** la URL de autorización pide los cinco permisos; `RequiredScopes` incluye los tres que exige el SDK y devuelve una copia.
+  - **Servicio:** el callback vincula con todos los permisos, en otro orden, con espacios de más o con permisos de más, y rechaza sin guardar si falta `user-read-email` o no hay permisos (como fallo genérico); `Token` borra la vinculación vieja y responde `ErrNotFound` sin llamar a Spotify, vigente o por vencer; si un callback la reemplazó entretanto, no la borra y entrega el token nuevo.
+  - **HTTP:** callback con permisos incompletos → `reason=failed` sin vincular; `/token` con vinculación vieja → `404` y se borra.
 

@@ -3391,7 +3391,7 @@ El perfil se completa con una consulta aparte por PK (`GetSpotifyLinkSummary`) e
 |---|---|---|
 | Dónde vive el enlace | Backend | PKCE en el navegador con `localStorage` (no sobrevive a otro dispositivo; tokens expuestos a XSS) |
 | App de Spotify | Una aparte (`SPOTIFY_LINK_*`) | La misma de Client Credentials |
-| Scopes | `streaming user-read-private user-modify-playback-state user-read-playback-state` | Solo `streaming` (sin `product` ni reproducir en el dispositivo del SDK) |
+| Scopes | `streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state` (`user-read-email` desde SPOT-02; el Web Playback SDK lo exige) | Solo `streaming` (sin `product` ni reproducir en el dispositivo del SDK) |
 | Sin configurar | Rutas montadas que responden 503 | No montarlas (404 indistinguible de "no vinculado") |
 | Clave | Dedicada, con id y rotación | Derivada de `JWT_SECRET` |
 | Qué se cifra | Access, refresh y verifier | Solo el refresh |

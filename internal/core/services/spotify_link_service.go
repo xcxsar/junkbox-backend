@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,6 +145,11 @@ func (s *SpotifyLinkService) CompleteLink(ctx context.Context, in CallbackInput)
 	if err != nil {
 		return err
 	}
+	// SPOT-02: sin todos los permisos el Web Playback SDK rechazaría el
+	// token; no se guarda. Llega al callback como reason=failed.
+	if missing := missingScopes(tokens.Scope, s.oauth.RequiredScopes()); len(missing) > 0 {
+		return fmt.Errorf("spotify: no se concedieron los permisos %v (concedidos: %q)", missing, tokens.Scope)
+	}
 	account, err := s.oauth.CurrentUser(ctx, tokens.AccessToken)
 	if err != nil {
 		return err
@@ -177,9 +183,10 @@ func (s *SpotifyLinkService) CompleteLink(ctx context.Context, in CallbackInput)
 
 // Token devuelve un access token del usuario con al menos
 // spotifyRefreshMargin de vida, renovándolo si hace falta. ErrNotFound si
-// no hay cuenta vinculada (o Spotify revocó el acceso, y entonces la
-// vinculación se borra), *RateLimitError si se pasa del límite y
-// *SpotifyUnavailableError si Spotify no responde.
+// no hay cuenta vinculada (o Spotify revocó el acceso, o a la vinculación
+// le falta un permiso de RequiredScopes; en los dos casos se borra),
+// *RateLimitError si se pasa del límite y *SpotifyUnavailableError si
+// Spotify no responde.
 func (s *SpotifyLinkService) Token(ctx context.Context, userID uuid.UUID) (*domain.SpotifyAccessToken, error) {
 	if retryAt, ok := s.limiter.allow(userID, s.now()); !ok {
 		return nil, &domain.RateLimitError{Msg: "demasiadas solicitudes del token de Spotify; vuelve a intentarlo en unos segundos", RetryAt: retryAt}
@@ -191,6 +198,21 @@ func (s *SpotifyLinkService) Token(ctx context.Context, userID uuid.UUID) (*doma
 	}
 	if err != nil {
 		return nil, fmt.Errorf("spotify: leer vinculación: %w", err)
+	}
+	if len(missingScopes(link.Scopes, s.oauth.RequiredScopes())) > 0 {
+		dropped, err := s.dropOutdatedLink(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if dropped {
+			return nil, domain.ErrNotFound
+		}
+		// Un callback la reemplazó mientras tanto: se sigue con la nueva.
+		if link, err = s.store.GetSpotifyLink(ctx, userID); errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		} else if err != nil {
+			return nil, fmt.Errorf("spotify: leer vinculación: %w", err)
+		}
 	}
 	if link.ExpiresAt.Sub(s.now()) > spotifyRefreshMargin {
 		return s.currentToken(link)
@@ -212,6 +234,47 @@ func (s *SpotifyLinkService) Token(ctx context.Context, userID uuid.UUID) (*doma
 		}
 		return res.Val.(*domain.SpotifyAccessToken), nil
 	}
+}
+
+// dropOutdatedLink borra la vinculación a la que le falta un permiso de
+// RequiredScopes (SPOT-02: hecha antes de añadirlo), con la fila bloqueada
+// y volviendo a comprobar los permisos, para no borrar una vinculación
+// nueva que un callback acabe de guardar. dropped es true si se borró o ya
+// no existía: Token responde ErrNotFound, que para el frontend es como no
+// tener cuenta vinculada y le muestra "Vincular".
+func (s *SpotifyLinkService) dropOutdatedLink(ctx context.Context, userID uuid.UUID) (dropped bool, err error) {
+	err = s.tx.WithLockedLink(ctx, userID, func(link sqlc.SpotifyLink, w ports.SpotifyLinkWriter) error {
+		missing := missingScopes(link.Scopes, s.oauth.RequiredScopes())
+		if len(missing) == 0 {
+			return nil
+		}
+		log.Printf("spotify: a la vinculación de %s le faltan los permisos %v; se borra para que vuelva a vincular", userID, missing)
+		dropped = true
+		return w.DeleteSpotifyLink(ctx, userID)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("spotify: borrar vinculación sin permisos: %w", err)
+	}
+	return dropped, nil
+}
+
+// missingScopes devuelve los permisos de required que no están en granted
+// (separados por espacios, como los devuelve Spotify; el orden no importa).
+func missingScopes(granted string, required []string) []string {
+	have := make(map[string]bool)
+	for _, s := range strings.Fields(granted) {
+		have[s] = true
+	}
+	var missing []string
+	for _, s := range required {
+		if !have[s] {
+			missing = append(missing, s)
+		}
+	}
+	return missing
 }
 
 // refreshLocked renueva el token con la fila bloqueada.

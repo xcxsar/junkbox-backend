@@ -46,6 +46,10 @@ type fakeSpotifyStore struct {
 	links     map[uuid.UUID]sqlc.SpotifyLink
 	pruneKeep int32
 	upsertErr error
+	// onGet, si está, transforma la n-ésima lectura de GetSpotifyLink
+	// (desde 1), para simular escrituras concurrentes.
+	onGet func(n int, l sqlc.SpotifyLink) sqlc.SpotifyLink
+	gets  int
 }
 
 func newFakeSpotifyStore() *fakeSpotifyStore {
@@ -91,6 +95,10 @@ func (f *fakeSpotifyStore) GetSpotifyLink(_ context.Context, id uuid.UUID) (sqlc
 	if !ok {
 		return sqlc.SpotifyLink{}, sql.ErrNoRows
 	}
+	f.gets++
+	if f.onGet != nil {
+		l = f.onGet(f.gets, l)
+	}
 	return l, nil
 }
 func (f *fakeSpotifyStore) DeleteSpotifyLink(_ context.Context, id uuid.UUID) error {
@@ -122,8 +130,13 @@ func (f *fakeSpotifyStore) WithLockedLink(ctx context.Context, id uuid.UUID, fn 
 	return fn(link, f)
 }
 
+// testScopes son los permisos que exige fakeUserAuth y los que concede por
+// defecto en ExchangeCode.
+const testScopes = "streaming user-read-email user-read-private"
+
 // fakeUserAuth simula Spotify.
 type fakeUserAuth struct {
+	granted      string // permisos que concede ExchangeCode
 	verifier     string // el que recibió ExchangeCode
 	refreshCalls atomic.Int32
 	refresh      func(refreshToken string) (domain.SpotifyTokens, error)
@@ -134,12 +147,13 @@ type fakeUserAuth struct {
 func (f *fakeUserAuth) AuthorizeURL(state, challenge string) string {
 	return "https://accounts.example/authorize?" + url.Values{"state": {state}, "code_challenge": {challenge}}.Encode()
 }
+func (f *fakeUserAuth) RequiredScopes() []string { return strings.Fields(testScopes) }
 func (f *fakeUserAuth) ExchangeCode(_ context.Context, code, verifier string) (domain.SpotifyTokens, error) {
 	f.verifier = verifier
 	if code != "good-code" {
 		return domain.SpotifyTokens{}, errors.New("invalid_grant")
 	}
-	return domain.SpotifyTokens{AccessToken: "acc-1", RefreshToken: "ref-1", ExpiresIn: time.Hour, Scope: "streaming user-read-private"}, nil
+	return domain.SpotifyTokens{AccessToken: "acc-1", RefreshToken: "ref-1", ExpiresIn: time.Hour, Scope: f.granted}, nil
 }
 func (f *fakeUserAuth) RefreshToken(_ context.Context, rt string) (domain.SpotifyTokens, error) {
 	f.refreshCalls.Add(1)
@@ -154,7 +168,7 @@ var spotifyTestUser = uuid.MustParse("c1000000-0000-0000-0000-000000000001")
 func newTestSpotifyService(t *testing.T) (*SpotifyLinkService, *fakeSpotifyStore, *fakeUserAuth, *time.Time) {
 	t.Helper()
 	store := newFakeSpotifyStore()
-	oauth := &fakeUserAuth{account: domain.SpotifyAccount{ID: "spoti", DisplayName: strp("Lily"), Product: strp("premium")}}
+	oauth := &fakeUserAuth{granted: testScopes, account: domain.SpotifyAccount{ID: "spoti", DisplayName: strp("Lily"), Product: strp("premium")}}
 	svc := NewSpotifyLinkService(store, store, oauth, fakeCipher{})
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
@@ -178,7 +192,7 @@ func linkWith(store *fakeSpotifyStore, expiresAt time.Time) {
 	acc, _ := c.Seal("acc-old", tokenAAD(spotifyTestUser, "access"))
 	ref, _ := c.Seal("ref-old", tokenAAD(spotifyTestUser, "refresh"))
 	store.links[spotifyTestUser] = sqlc.SpotifyLink{
-		UserID: spotifyTestUser, SpotifyUserID: "spoti", Scopes: "streaming",
+		UserID: spotifyTestUser, SpotifyUserID: "spoti", Scopes: testScopes,
 		DisplayName: sql.NullString{String: "Viejo", Valid: true}, Product: sql.NullString{String: "free", Valid: true},
 		AccessTokenEnc: acc, RefreshTokenEnc: ref, ExpiresAt: expiresAt,
 	}
@@ -213,7 +227,7 @@ func TestSpotifyStartYCompleteLink(t *testing.T) {
 	if link.SpotifyUserID != "spoti" || link.Product.String != "premium" || link.DisplayName.String != "Lily" ||
 		link.AccessTokenEnc != "enc("+tokenAAD(spotifyTestUser, "access")+"|acc-1)" ||
 		link.RefreshTokenEnc != "enc("+tokenAAD(spotifyTestUser, "refresh")+"|ref-1)" ||
-		!link.ExpiresAt.Equal(now.Add(time.Hour)) || link.Scopes != "streaming user-read-private" {
+		!link.ExpiresAt.Equal(now.Add(time.Hour)) || link.Scopes != testScopes {
 		t.Fatalf("vinculación guardada: %+v", link)
 	}
 
@@ -289,6 +303,45 @@ func TestSpotifyCompleteLinkErrores(t *testing.T) {
 	})
 }
 
+// SPOT-02: si Spotify no concede todos los permisos, la vinculación no se
+// guarda (el handler responde reason=failed). El orden y los espacios de
+// más no importan.
+func TestSpotifyCompleteLinkPermisos(t *testing.T) {
+	cases := []struct {
+		name    string
+		granted string
+		ok      bool
+	}{
+		{"todos", testScopes, true},
+		{"otro orden y espacios", "  user-read-private   streaming user-read-email ", true},
+		{"permisos de más", testScopes + " user-modify-playback-state", true},
+		{"falta user-read-email", "streaming user-read-private", false},
+		{"sin permisos", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc, store, oauth, _ := newTestSpotifyService(t)
+			oauth.granted = c.granted
+			state, _ := startState(t, svc)
+			err := svc.CompleteLink(context.Background(), CallbackInput{State: state, Code: "good-code"})
+			_, linked := store.links[spotifyTestUser]
+			if c.ok && (err != nil || !linked) {
+				t.Fatalf("esperaba vincular: %v", err)
+			}
+			if !c.ok {
+				if err == nil || linked {
+					t.Fatalf("esperaba rechazo sin guardar: err=%v, guardada=%v", err, linked)
+				}
+				for _, sentinel := range []error{domain.ErrSpotifyStateInvalid, domain.ErrSpotifyAuthDenied, domain.ErrSpotifyAccountTaken, domain.ErrSpotifyUserNotAllowed} {
+					if errors.Is(err, sentinel) {
+						t.Errorf("debe ser un fallo genérico (reason=failed), no %v", sentinel)
+					}
+				}
+			}
+		})
+	}
+}
+
 // --- Token ---
 
 func TestSpotifyTokenVigenteNoRenueva(t *testing.T) {
@@ -317,7 +370,7 @@ func TestSpotifyTokenRenuevaCercaDelVencimiento(t *testing.T) {
 		t.Fatalf("Token = %+v, %v", tok, err)
 	}
 	link := store.links[spotifyTestUser]
-	if link.RefreshTokenEnc != "enc("+tokenAAD(spotifyTestUser, "refresh")+"|ref-old)" || link.Scopes != "streaming" || !link.ExpiresAt.Equal(now.Add(time.Hour)) {
+	if link.RefreshTokenEnc != "enc("+tokenAAD(spotifyTestUser, "refresh")+"|ref-old)" || link.Scopes != testScopes || !link.ExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Errorf("debe conservar refresh y scopes y guardar el vencimiento: %+v", link)
 	}
 	if link.Product.String != "premium" || link.DisplayName.String != "Lily" {
@@ -353,6 +406,55 @@ func TestSpotifyTokenRevocadoBorraLaVinculacion(t *testing.T) {
 	}
 	if _, ok := store.links[spotifyTestUser]; ok {
 		t.Error("la vinculación revocada debe borrarse")
+	}
+}
+
+// SPOT-02: a una vinculación hecha antes de añadir un permiso se la borra
+// y Token responde ErrNotFound, sin llamar a Spotify, vigente o no.
+func TestSpotifyTokenSinPermisosBorraLaVinculacion(t *testing.T) {
+	for _, expiresIn := range []time.Duration{30 * time.Minute, time.Minute} {
+		svc, store, oauth, now := newTestSpotifyService(t)
+		linkWith(store, now.Add(expiresIn))
+		l := store.links[spotifyTestUser]
+		l.Scopes = "streaming user-read-private user-modify-playback-state user-read-playback-state"
+		store.links[spotifyTestUser] = l
+
+		if _, err := svc.Token(context.Background(), spotifyTestUser); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("vence en %s: err = %v, esperaba ErrNotFound", expiresIn, err)
+		}
+		if _, ok := store.links[spotifyTestUser]; ok {
+			t.Errorf("vence en %s: la vinculación sin permisos debe borrarse", expiresIn)
+		}
+		if oauth.refreshCalls.Load() != 0 {
+			t.Errorf("vence en %s: no debe renovar una vinculación que se va a borrar", expiresIn)
+		}
+	}
+}
+
+// Si al bloquear la fila un callback ya la reemplazó por una vinculación
+// con todos los permisos, no se borra y se entrega su token.
+func TestSpotifyTokenSinPermisosReemplazadaEntretanto(t *testing.T) {
+	svc, store, _, now := newTestSpotifyService(t)
+	linkWith(store, now.Add(30*time.Minute))
+	old := store.links[spotifyTestUser]
+	old.Scopes = "streaming"
+	store.links[spotifyTestUser] = old
+	// El store devuelve la vieja en la primera lectura y la nueva en las
+	// siguientes, como si el callback hubiera escrito entre medias.
+	store.onGet = func(n int, l sqlc.SpotifyLink) sqlc.SpotifyLink {
+		if n == 1 {
+			return l
+		}
+		l.Scopes = testScopes
+		return l
+	}
+
+	tok, err := svc.Token(context.Background(), spotifyTestUser)
+	if err != nil || tok.AccessToken != "acc-old" {
+		t.Fatalf("Token = %+v, %v; esperaba el token de la vinculación nueva", tok, err)
+	}
+	if _, ok := store.links[spotifyTestUser]; !ok {
+		t.Error("no debe borrarse la vinculación que el callback acaba de guardar")
 	}
 }
 

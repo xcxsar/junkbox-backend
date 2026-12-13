@@ -23,6 +23,9 @@ type TokenCipher interface {
 type SpotifyUserAuth interface {
 	// AuthorizeURL es la URL de consentimiento de Spotify.
 	AuthorizeURL(state, codeChallenge string) string
+	// RequiredScopes son los permisos que pide AuthorizeURL y que toda
+	// vinculación debe tener (SPOT-02).
+	RequiredScopes() []string
 	// ExchangeCode canjea el código del callback por tokens.
 	ExchangeCode(ctx context.Context, code, codeVerifier string) (domain.SpotifyTokens, error)
 	// RefreshToken renueva el access token. Devuelve
