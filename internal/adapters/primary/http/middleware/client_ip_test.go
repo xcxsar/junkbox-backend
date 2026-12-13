@@ -33,7 +33,47 @@ func TestClientIP(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var got string
-			h := ClientIP(c.trusted)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr }))
+			h := ClientIP(c.trusted, 0)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr }))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = c.remote
+			for _, v := range c.xff {
+				req.Header.Add("X-Forwarded-For", v)
+			}
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			if got != c.want {
+				t.Errorf("RemoteAddr = %q, esperaba %q", got, c.want)
+			}
+		})
+	}
+}
+
+// DEPLOY-02: con TRUSTED_PROXY_HOPS la IP del cliente es la entrada hops de
+// X-Forwarded-For contando desde la derecha, venga de donde venga la
+// conexión (el router de Heroku no tiene IP fijas).
+func TestClientIPByHops(t *testing.T) {
+	cases := []struct {
+		name   string
+		hops   int
+		remote string
+		xff    []string
+		want   string
+	}{
+		{"un proxy (Heroku)", 1, "10.1.2.3:4000", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"cliente falsifica la izquierda", 1, "10.1.2.3:4000", []string{"1.1.1.1, 198.51.100.7"}, "198.51.100.7"},
+		{"conexión desde IP pública", 1, "203.0.113.9:4000", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"dos proxies", 2, "10.1.2.3:4000", []string{"1.1.1.1, 198.51.100.7, 172.16.0.4"}, "198.51.100.7"},
+		{"varias cabeceras", 1, "10.1.2.3:4000", []string{"1.1.1.1", "198.51.100.7"}, "198.51.100.7"},
+		{"sin XFF", 1, "10.1.2.3:4000", nil, "10.1.2.3"},
+		{"faltan entradas", 2, "10.1.2.3:4000", []string{"198.51.100.7"}, "10.1.2.3"},
+		{"entrada malformada", 1, "10.1.2.3:4000", []string{"198.51.100.7, basura"}, "10.1.2.3"},
+		{"entrada vacía", 1, "10.1.2.3:4000", []string{"198.51.100.7,"}, "10.1.2.3"},
+		{"XFF con puerto", 1, "10.1.2.3:4000", []string{"198.51.100.7:5555"}, "198.51.100.7"},
+		{"IPv6", 1, "10.1.2.3:4000", []string{"2001:db8::1"}, "2001:db8::1"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var got string
+			h := ClientIP(nil, c.hops)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr }))
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.RemoteAddr = c.remote
 			for _, v := range c.xff {

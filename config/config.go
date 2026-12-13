@@ -29,8 +29,12 @@ type Config struct {
 	AccessTTL time.Duration
 	// RefreshTTL es la vigencia del Refresh Token (default 7 días).
 	RefreshTTL time.Duration
-	// HTTPAddr es la dirección de escucha del servidor HTTP (default :8080).
+	// HTTPAddr es la dirección de escucha del servidor HTTP: HTTP_ADDR; si
+	// no está, ":" + PORT (DEPLOY-01, Heroku); si tampoco, :8080.
 	HTTPAddr string
+	// HTTPAddrSource dice de dónde salió HTTPAddr ("HTTP_ADDR", "PORT" o
+	// "default"), para el log de arranque.
+	HTTPAddrSource string
 	// SpotifyClientID / SpotifyClientSecret son las credenciales del flujo
 	// Client Credentials. Opcionales: sin ellas la búsqueda es solo local.
 	SpotifyClientID     string
@@ -76,6 +80,11 @@ type Config struct {
 	// cliente, que usa el límite de intentos de login (AUTH-07). Vacía
 	// (default) = siempre la IP de la conexión.
 	TrustedProxies []netip.Prefix
+	// TrustedProxyHops es cuántos proxies hay delante cuando sus IP no se
+	// conocen (DEPLOY-02; en Heroku, 1): la IP del cliente es esa entrada de
+	// X-Forwarded-For contando desde la derecha. 0 (default) = desactivado.
+	// Excluyente con TrustedProxies.
+	TrustedProxyHops int
 	// TermsVersion es la versión vigente de los Términos de Servicio y la
 	// Política de Privacidad; se guarda como aceptada en cada registro
 	// (default "2026-11-12"). Actualizarla al publicar documentos nuevos.
@@ -156,7 +165,6 @@ func Load(envFile string) (*Config, error) {
 	cfg := &Config{
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		JWTSecret:   os.Getenv("JWT_SECRET"),
-		HTTPAddr:    envOr("HTTP_ADDR", ":8080"),
 
 		SpotifyClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
@@ -238,11 +246,29 @@ func Load(envFile string) (*Config, error) {
 	}
 	cfg.SpotifyTokenKeys = tokenKeys
 
+	httpAddr, httpAddrSource, err := resolveHTTPAddr()
+	if err != nil {
+		return nil, err
+	}
+	cfg.HTTPAddr, cfg.HTTPAddrSource = httpAddr, httpAddrSource
+
 	trustedProxies, err := parseTrustedProxies("TRUSTED_PROXIES")
 	if err != nil {
 		return nil, err
 	}
 	cfg.TrustedProxies = trustedProxies
+
+	trustedProxyHops, err := intOr("TRUSTED_PROXY_HOPS", 0)
+	if err != nil {
+		return nil, err
+	}
+	if trustedProxyHops < 0 {
+		return nil, fmt.Errorf("config: TRUSTED_PROXY_HOPS no puede ser negativo (%d)", trustedProxyHops)
+	}
+	if trustedProxyHops > 0 && len(trustedProxies) > 0 {
+		return nil, fmt.Errorf("config: TRUSTED_PROXIES y TRUSTED_PROXY_HOPS son excluyentes: define solo una")
+	}
+	cfg.TrustedProxyHops = trustedProxyHops
 
 	deezerEnabled, err := boolOr("DEEZER_ENABLED", true)
 	if err != nil {
@@ -464,6 +490,47 @@ func validOrigin(origin string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" &&
 		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }
+
+// DatabaseURL carga envFile como Load (sin pisar el entorno) y devuelve
+// solo DATABASE_URL. La usa "migrate", que no necesita el resto de la
+// configuración: así migrar no exige JWT_SECRET ni las demás variables.
+func DatabaseURL(envFile string) (string, error) {
+	if envFile != "" {
+		if err := godotenv.Load(envFile); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("config: cargar %s: %w", envFile, err)
+		}
+	}
+	v := os.Getenv("DATABASE_URL")
+	if v == "" {
+		return "", fmt.Errorf("config: DATABASE_URL es requerida")
+	}
+	return v, nil
+}
+
+// resolveHTTPAddr elige la dirección de escucha (DEPLOY-01): HTTP_ADDR tal
+// cual si está definida; si no, ":" + PORT, que es como Heroku asigna el
+// puerto; si tampoco, :8080. PORT se valida aquí (solo dígitos, 1–65535)
+// para no arrancar con un puerto que luego fallaría al escuchar. HTTP_ADDR
+// no se valida: si es inválida, falla al abrir el puerto, como siempre.
+func resolveHTTPAddr() (addr, source string, err error) {
+	if v := os.Getenv("HTTP_ADDR"); v != "" {
+		return v, "HTTP_ADDR", nil
+	}
+	v := os.Getenv("PORT")
+	if v == "" {
+		return ":8080", "default", nil
+	}
+	if !portRe.MatchString(v) {
+		return "", "", fmt.Errorf("config: PORT inválido (%q): se espera un número de 1 a 65535", v)
+	}
+	if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 65535 {
+		return "", "", fmt.Errorf("config: PORT inválido (%q): se espera un número de 1 a 65535", v)
+	}
+	return ":" + v, "PORT", nil
+}
+
+// portRe acepta solo dígitos: strconv.Atoi aceptaría también "+80".
+var portRe = regexp.MustCompile(`^[0-9]{1,5}$`)
 
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

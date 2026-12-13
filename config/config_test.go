@@ -296,6 +296,84 @@ func TestTrustedProxies(t *testing.T) {
 	}
 }
 
+// DEPLOY-02: TRUSTED_PROXY_HOPS es opcional (0), no negativo y excluyente
+// con TRUSTED_PROXIES.
+func TestTrustedProxyHops(t *testing.T) {
+	setRequired(t)
+	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("TRUSTED_PROXY_HOPS", "")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TrustedProxyHops != 0 {
+		t.Errorf("default = %d, esperaba 0", cfg.TrustedProxyHops)
+	}
+
+	t.Setenv("TRUSTED_PROXY_HOPS", "1")
+	if cfg, err = Load(""); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TrustedProxyHops != 1 {
+		t.Errorf("TRUSTED_PROXY_HOPS = %d, esperaba 1", cfg.TrustedProxyHops)
+	}
+
+	for _, v := range []string{"-1", "uno", "1.5"} {
+		t.Setenv("TRUSTED_PROXY_HOPS", v)
+		if _, err := Load(""); err == nil {
+			t.Errorf("esperaba error para TRUSTED_PROXY_HOPS=%q", v)
+		}
+	}
+
+	t.Setenv("TRUSTED_PROXY_HOPS", "1")
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+	if _, err := Load(""); err == nil {
+		t.Error("esperaba error con TRUSTED_PROXIES y TRUSTED_PROXY_HOPS a la vez")
+	}
+}
+
+// DEPLOY-01: HTTP_ADDR gana; si no está, ":" + PORT (Heroku); si tampoco,
+// :8080. PORT inválido impide arrancar.
+func TestHTTPAddr(t *testing.T) {
+	cases := []struct {
+		name, httpAddr, port, wantAddr, wantSource string
+	}{
+		{"ninguna", "", "", ":8080", "default"},
+		{"solo HTTP_ADDR", "127.0.0.1:9000", "", "127.0.0.1:9000", "HTTP_ADDR"},
+		{"solo PORT", "", "41234", ":41234", "PORT"},
+		{"HTTP_ADDR gana a PORT", ":9000", "41234", ":9000", "HTTP_ADDR"},
+		{"PORT en los límites (1)", "", "1", ":1", "PORT"},
+		{"PORT en los límites (65535)", "", "65535", ":65535", "PORT"},
+		{"HTTP_ADDR no se valida", "basura", "41234", "basura", "HTTP_ADDR"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv("HTTP_ADDR", c.httpAddr)
+			t.Setenv("PORT", c.port)
+			cfg, err := Load("")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.HTTPAddr != c.wantAddr || cfg.HTTPAddrSource != c.wantSource {
+				t.Errorf("HTTPAddr = %q (%s), esperaba %q (%s)", cfg.HTTPAddr, cfg.HTTPAddrSource, c.wantAddr, c.wantSource)
+			}
+		})
+	}
+
+	for _, v := range []string{"0", "65536", "99999", "abc", "+80", "-1", " 80", "80 ", "8080a", "123456"} {
+		t.Run("PORT inválido "+v, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv("HTTP_ADDR", "")
+			t.Setenv("PORT", v)
+			_, err := Load("")
+			if err == nil || !strings.Contains(err.Error(), "PORT inválido") {
+				t.Errorf("PORT=%q: err = %v, esperaba \"PORT inválido\"", v, err)
+			}
+		})
+	}
+}
+
 // USER-06: PUBLIC_BASE_URL es opcional; se le quita la "/" final y debe ser
 // un origen http(s) sin ruta.
 func TestPublicBaseURL(t *testing.T) {

@@ -2320,3 +2320,100 @@ Formato completo en el README (endpoints 18 y 21).
 - `make test-db`: `TestReviewSnippetsContraPostgres` comprueba que los `CHECK` rechazan cada caso inválido directo contra la tabla, que las 6 consultas de reseñas devuelven el fragmento, y que `UpdateReview` sin él lo quita. La migración, probada en ambos sentidos.
 - Prueba manual contra el servidor local con dos usuarios del seed: reseña de "Flowers" (612504, 200 455 ms) con fragmento de 60 000 + 30 000 → `201`; aparece en Para ti, guardadas, reseñas del usuario, reseñas del objetivo y `/reviews/my`; PUT que se pasa del final → `400`; fragmento en un álbum → `400`; PUT sin fragmento lo quita. La reseña de prueba se borró y se cerraron las sesiones.
 
+---
+
+### DEPLOY-01 · Escuchar en el puerto PORT (despliegue en Heroku)
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend · Bloqueaba el despliegue en Heroku.
+
+#### Qué se pidió
+
+Heroku asigna el puerto en la variable `PORT`, distinto en cada arranque, y da la app por caída si no escucha en él en 60 s. El backend solo leía `HTTP_ADDR` (por defecto `:8080`), y la imagen `server` es distroless, sin shell, así que no se puede armar `HTTP_ADDR=:$PORT` al arrancar. Se pidió: si `HTTP_ADDR` está definida, usarla; si no y `PORT` sí, `":" + PORT`; si ninguna, `:8080`. `PORT` inválido (fuera de 1–65535) impide arrancar, y el log dice en qué dirección escucha.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Prioridad | `--addr` > `HTTP_ADDR` > `":" + PORT` > `:8080`. Vacía = no definida | — |
+| Validación | Solo `PORT`, en `config.Load`: solo dígitos y de 1 a 65535 (rechaza `0`, `+80`, ` 80`). `HTTP_ADDR` sigue sin validarse | Validar también `HTTP_ADDR` (cambia su comportamiento); no validar nada (fallaría tarde y `0` abriría un puerto aleatorio) |
+| Log de arranque | El puerto se abre (`net.Listen`) **antes** del log, que dice de dónde salió la dirección: `servidor HTTP escuchando en :41234 (PORT)` | Dejar el log de antes, que salía aunque el puerto fallara |
+| Migraciones en Heroku | Fase release de `heroku.yml`, con un subcomando nuevo `junkbox-backend migrate` (y `migrate status`) que lee `DATABASE_URL` y aplica las migraciones embebidas | `GOOSE_DBSTRING` a mano (deja de funcionar cuando Heroku rota la contraseña); imagen con shell; migrar a mano |
+| Imagen de la fase release | Target `release` en el Dockerfile: el mismo binario con `ENTRYPOINT ["/junkbox-backend", "migrate"]`; `heroku.yml` le pasa `up`. El target `migrate` (goose) se conserva | Reusar la imagen `server` (su `ENTRYPOINT` ya incluye `server`) |
+
+Además:
+
+- **Por qué un target `release` y no la imagen `server`:** en una imagen sin shell, Heroku ejecuta el `ENTRYPOINT` y le pasa el `command` como argumentos. Con la imagen `server` quedaría `junkbox-backend server migrate`. La etapa `release` solo copia el binario ya compilado, así que no se compila dos veces.
+- **`migrate` solo necesita `DATABASE_URL`**: no exige `JWT_SECRET` ni el resto de la configuración.
+
+#### Contrato de la API
+
+Sin cambios en la API.
+
+| Configuración | Escucha en | Log |
+|---|---|---|
+| Ninguna | `:8080` | `… escuchando en :8080 (default)` |
+| `HTTP_ADDR=:9000` (con o sin `PORT`) | `:9000` | `… (HTTP_ADDR)` |
+| Solo `PORT=41234` | `:41234` | `… (PORT)` |
+| `--addr :7000` | `:7000` | `… (--addr)` |
+| `PORT=abc`, `0`, `65536`, `+80` | No arranca | `config: PORT inválido ("abc"): se espera un número de 1 a 65535` |
+| Puerto ocupado | No arranca | `http: escuchar en :41234 (PORT): listen tcp :41234: bind: address already in use` |
+
+#### Despliegue
+
+- **Heroku:** `heroku.yml` (stack `container`, ya configurado en la app `junkbox`). `HTTP_ADDR` no se define. Detalle en el README, sección "Heroku".
+- **Render y local:** sin cambios; ahí `PORT` no existe o ya hay `HTTP_ADDR`.
+
+#### Pendiente / fuera de alcance
+
+- La documentación de Heroku no dice explícitamente cómo combina el `command` de `release` con un `ENTRYPOINT` en forma exec. Se asumió la semántica de Docker (se pasa como argumentos), que es la que se probó en local. Hay que confirmarlo en el primer despliegue.
+- Mensaje de error con prefijo doble (`config: config: …`): pasa igual con cualquier error de configuración desde antes; no se tocó.
+
+#### Verificación
+
+- `go test ./...`: `TestHTTPAddr` (las combinaciones de variables, límites 1 y 65535, `HTTP_ADDR` sin validar y 10 valores inválidos de `PORT`).
+- `migrate` contra una base vacía: aplica las 30 migraciones, un segundo `migrate up` no hace nada, `migrate status` muestra 30 aplicadas y 0 pendientes, y el esquema resultante es idéntico al de la base local migrada con goose (salvo el índice IVFFlat, que crea `ingest_songs.sql`). Sin `DATABASE_URL` o con argumentos de más, termina con error.
+- Imágenes construidas en local (19,6 MB cada una): `release` con el argumento `up` migra una base vacía; `server` con solo `PORT=41234` escucha en ese puerto y lo dice en el log; con `PORT=abc` no arranca. Con el binario: una segunda instancia en el mismo puerto falla sin escribir el log de "escuchando".
+
+---
+
+### DEPLOY-02 · IP del cliente detrás del router de Heroku
+
+- **Estado:** Resuelta · **Fecha:** 2026-12-12
+- **Responsable:** Backend · Surgió al planear DEPLOY-01.
+
+#### Qué pasa
+
+El límite de intentos de login por IP (AUTH-07) y el de la vista previa (PLAY-01) usan la IP que deja `middleware.ClientIP`. En Heroku, todo el tráfico llega a través de su router, que añade la IP real del cliente al final de `X-Forwarded-For`. Con `TRUSTED_PROXIES` vacía, todas las peticiones tendrían la IP del router: el límite de 20 fallos por IP sería uno solo para todos, y un atacante podría bloquear el login de todos.
+
+`TRUSTED_PROXIES` no sirve en Heroku: confía en las conexiones según su IP de origen, y Heroku no publica las IP de su router, que además cambian. Poner `0.0.0.0/0,::/0` sería peor: el recorrido saltaría todas las entradas y terminaría en la de más a la izquierda, que el cliente puede inventar.
+
+#### Decisión
+
+| Tema | Elegido | Alternativas consideradas |
+|---|---|---|
+| Cómo obtener la IP | Nueva variable `TRUSTED_PROXY_HOPS`: número de proxies delante; la IP del cliente es esa entrada de `X-Forwarded-For` desde la derecha, sin mirar la IP de la conexión | `TRUSTED_PROXIES=10.0.0.0/8` (supone que el router conecta desde 10.x, y Heroku no lo garantiza); dejarlo pendiente |
+| Con `TRUSTED_PROXIES` | Excluyentes: definir las dos es un error al arrancar | Combinarlas |
+| Faltan entradas o la entrada está malformada | Se usa la IP de la conexión y se avisa una vez en el log | Usar la entrada de más a la izquierda (falsificable) |
+
+#### Contrato de la API
+
+Sin cambios en la API.
+
+| Configuración | Resultado |
+|---|---|
+| `TRUSTED_PROXY_HOPS` vacía o `0` | Como hasta ahora (`TRUSTED_PROXIES` o la IP de la conexión) |
+| `TRUSTED_PROXY_HOPS=1`, `X-Forwarded-For: 1.1.1.1, 198.51.100.7` | Cliente `198.51.100.7` |
+| Negativa o no numérica | El servidor no arranca: `config: TRUSTED_PROXY_HOPS …` |
+| Junto con `TRUSTED_PROXIES` | El servidor no arranca: `config: TRUSTED_PROXIES y TRUSTED_PROXY_HOPS son excluyentes: define solo una` |
+
+#### Despliegue
+
+- **Heroku:** `TRUSTED_PROXY_HOPS=1` y `TRUSTED_PROXIES` sin definir.
+- **Local y Render:** sin cambios.
+- Solo es seguro si todo el tráfico pasa por los proxies: en Heroku, los dynos no reciben conexiones directas. Si se pone otro proxy delante (p. ej. Cloudflare), hay que subir el número.
+
+#### Verificación
+
+- `go test ./...`: `TestClientIPByHops` (un proxy, cliente que falsifica la izquierda, conexión desde IP pública, dos proxies, varias cabeceras, sin cabecera, faltan entradas, entrada malformada o vacía, con puerto, IPv6) y `TestTrustedProxyHops` (default, valor válido, negativo, no numérico, decimal, junto con `TRUSTED_PROXIES`). `TestClientIP` sigue igual.
+

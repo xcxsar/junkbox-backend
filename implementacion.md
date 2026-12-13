@@ -3635,6 +3635,7 @@ Sustituye a `chi middleware.RealIP`, que acepta `X-Forwarded-For` y `X-Real-IP` 
 - Si la conexión no viene de un proxy de `TRUSTED_PROXIES`, se usa la IP de la conexión.
 - Si viene de uno, recorre `X-Forwarded-For` de derecha a izquierda saltando los proxies de confianza. La primera IP que no es de confianza es la del cliente. Lo que queda a su izquierda lo pudo escribir el propio cliente. Una entrada malformada corta el recorrido.
 - Con `TRUSTED_PROXIES` vacía y una petición con `X-Forwarded-For`, avisa una sola vez en el log: detrás de un proxy, todos los usuarios compartirían el límite por IP.
+- **Modo por saltos (DEPLOY-02):** con `TRUSTED_PROXY_HOPS=N` (excluyente con `TRUSTED_PROXIES`), la IP del cliente es la entrada N de `X-Forwarded-For` contando desde la derecha, sin mirar la IP de la conexión. Es para proxies sin IP conocidas, como el router de Heroku (`N=1`). Si faltan entradas o esa está malformada, se usa la IP de la conexión y se avisa una vez.
 
 El handler pasa la IP al servicio con `requestIP(r)`.
 

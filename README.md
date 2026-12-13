@@ -110,7 +110,8 @@ cp .env.template .env
   openssl rand -hex 32
   ```
 - `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL`: vigencia de los tokens en formato de duración Go (por defecto `15m` y `168h`).
-- `HTTP_ADDR`: dirección de escucha del servidor (por defecto `:8080`; también se puede pasar `--addr`).
+- `HTTP_ADDR`: dirección de escucha del servidor (también se puede pasar `--addr`, que tiene prioridad). Si no está definida, se usa `:` + `PORT`, y si tampoco hay `PORT`, `:8080`.
+- `PORT` (opcional): puerto que asignan plataformas como Heroku (DEPLOY-01). Solo se usa si no hay `HTTP_ADDR`; debe ser un número de 1 a 65535 o el servidor no arranca. Al arrancar, el log dice la dirección y de dónde salió: `servidor HTTP escuchando en :41234 (PORT)`.
 - `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` (opcionales; se definen las dos o ninguna): credenciales de la app en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), usadas con el flujo OAuth2 Client Credentials. Sin ellas, la búsqueda solo consulta el catálogo local.
 - `SPOTIFY_LINK_CLIENT_ID` / `SPOTIFY_LINK_CLIENT_SECRET` / `SPOTIFY_LINK_REDIRECT_URI` / `SPOTIFY_TOKEN_KEYS` (opcionales; las cuatro o ninguna): vinculación de la cuenta de Spotify del usuario para el Web Playback SDK (SPOT-01, endpoints 36 a 39). Es una app de Spotify aparte, con `SPOTIFY_LINK_REDIRECT_URI` registrada tal cual en su panel (en local `http://127.0.0.1:8080/api/v1/spotify/callback`; Spotify no acepta `localhost`) y, en Development Mode, cada cuenta añadida en *User Management*. `SPOTIFY_TOKEN_KEYS` son claves AES-256 `id:hex` (`echo "v1:$(openssl rand -hex 32)"`) que cifran los tokens guardados; la primera cifra y todas descifran. Sin estas variables, esas rutas responden `503`.
 - `FREQBLOG_API_KEY` (opcional): clave de [FreqBlog](https://freqblog.com), de donde salen los audio features de las canciones importadas desde Spotify. Spotify cerró `/v1/audio-features` para apps nuevas en noviembre de 2024. Sin la clave, esas canciones quedan sin embedding (`pending_embedding: true`). El plan gratuito incluye 1.000 canciones resueltas al mes.
@@ -120,6 +121,7 @@ cp .env.template .env
 - `SEARCH_ENRICH_BUDGET` (opcional, por defecto `2s`): cuánto espera la búsqueda a Spotify para completar las imágenes de artista y las portadas que faltan. Lo que no termina a tiempo lo completa un worker en segundo plano.
 - `CORS_ALLOWED_ORIGINS` (opcional, por defecto `http://localhost:5173`): orígenes del frontend, separados por coma, que pueden llamar a la API desde el navegador. Cada uno debe ser `http(s)://host[:puerto]` exacto, sin `/` final ni comodines; cualquier otro origen se rechaza.
 - `TRUSTED_PROXIES` (opcional, por defecto vacía): proxies inversos o túneles de confianza, separados por coma, como CIDR (`10.0.0.0/8`) o IP sueltas (`127.0.0.1`). Solo de ellos se acepta `X-Forwarded-For` para saber la IP del cliente, que usa el límite de intentos de login (AUTH-07). Vacía, se usa siempre la IP de la conexión. **Si el backend está detrás de un proxy, hay que configurarla:** sin ella todas las peticiones llegan con la IP del proxy y el límite de 20 fallos por IP sería el mismo para todos los usuarios. El servidor lo avisa en el log la primera vez que llega un `X-Forwarded-For` sin proxies configurados.
+- `TRUSTED_PROXY_HOPS` (opcional, por defecto `0`): cuántos proxies hay delante cuando sus IP no se conocen, como el router de Heroku (DEPLOY-02). **En Heroku va en `1`.** Cada proxy añade a `X-Forwarded-For` la IP que vio, así que la del cliente es la entrada `TRUSTED_PROXY_HOPS` contando desde la derecha, venga de donde venga la conexión. Si la cabecera trae menos entradas o esa está malformada, se usa la IP de la conexión y el servidor lo avisa una vez en el log. No se puede definir junto con `TRUSTED_PROXIES`: el servidor no arranca. Úsala solo si **todo** el tráfico pasa por esos proxies; si se puede llegar directo al backend, cualquiera podría elegir su IP con la cabecera.
 - `TERMS_VERSION` (opcional, por defecto `2026-11-12`, hasta 50 caracteres): versión vigente de los Términos de Servicio y la Política de Privacidad. Se guarda en `user_consents` en cada registro; hay que actualizarla al publicar documentos nuevos.
 - `FEED_DEFAULT_TIMEZONE` (opcional, por defecto `America/Mazatlan`): zona IANA que se usa cuando el cliente no envía `tz`. Con ella el feed "Para ti" (`GET /api/v1/feed?tab=popular`) agrupa las reseñas por día, y `GET /api/v1/home` y `GET /api/v1/users/suggestions` calculan a qué medianoche se renuevan (PREF-02).
 - `SUGGESTIONS_REFRESH_INTERVAL` (opcional, por defecto `1h`, mínimo `1m`): cada cuánto se recalculan los perfiles acústicos de todos los usuarios, que usan las sugerencias (`GET /api/v1/users/suggestions`). Las sugerencias de cada usuario se recalculan al pedirlas, según su frecuencia de recomendaciones (PREF-02).
@@ -198,6 +200,12 @@ Todas las tareas operativas se gestionan desde la raíz del proyecto a través d
 - **Crear una nueva migración:**
   ```bash
   make migrate-create name=nombre_de_la_migracion
+  ```
+
+- **Sin goose instalado:** el binario trae las migraciones embebidas y solo necesita `DATABASE_URL` (del entorno o de `--config`). Es lo que corre la fase release de Heroku. Para revertir o crear migraciones se sigue usando el Makefile.
+  ```bash
+  go run . migrate --config .env          # aplica las pendientes (= migrate up)
+  go run . migrate status --config .env   # aplicadas y pendientes
   ```
 
 ---
@@ -324,7 +332,26 @@ docker run --rm -p 8080:8080 --network junkbox-backend_default \
   junkbox-backend:dev --config /config/.env
 ```
 
-La imagen `--target migrate` aplica las migraciones con goose (`GOOSE_DBSTRING`), por si no se tiene goose instalado.
+La imagen `--target migrate` aplica las migraciones con goose (`GOOSE_DBSTRING`), por si no se tiene goose instalado. La imagen `--target release` hace lo mismo con el binario (`junkbox-backend migrate`), leyendo `DATABASE_URL`.
+
+### Heroku
+
+El despliegue en Heroku usa `heroku.yml` (la app debe estar en el stack `container`: `heroku stack:set container -a junkbox`). En cada `git push heroku main`:
+
+1. Heroku construye la imagen `server` (proceso `web`) y la imagen `release`.
+2. **Fase release:** `junkbox-backend migrate up` aplica las migraciones pendientes contra `DATABASE_URL`. Si falla, la versión nueva no se publica.
+3. El proceso `web` escucha en el puerto que Heroku pone en `PORT` (DEPLOY-01).
+
+Config vars:
+
+| Variable | Valor |
+|---|---|
+| `DATABASE_URL` | La define el add-on Heroku Postgres (y la cambia al rotar credenciales) |
+| `TRUSTED_PROXY_HOPS` | `1`: el router de Heroku añade la IP del cliente a `X-Forwarded-For` (DEPLOY-02) |
+| `HTTP_ADDR`, `TRUSTED_PROXIES` | **No se definen** |
+| `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `FRONTEND_URL`, `PUBLIC_BASE_URL` (la URL `https://….herokuapp.com`), correo, Spotify, etc. | Como en la sección de configuración |
+
+Las fotos de perfil subidas (USER-06) se guardan en la base de datos, así que sobreviven a los reinicios de los dynos.
 
 > Hasta el 2026-11-16 había un despliegue de 4 réplicas en Kubernetes (kind). Se retiró: el proyecto vuelve a una sola instancia (ver `implementacion.md`, sección 8).
 

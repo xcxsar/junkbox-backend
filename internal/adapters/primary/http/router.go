@@ -56,12 +56,15 @@ type RouterOptions struct {
 	// TrustedProxies son los proxies de los que se acepta X-Forwarded-For
 	// para obtener la IP del cliente (AUTH-07). Vacía = la IP de la conexión.
 	TrustedProxies []netip.Prefix
+	// TrustedProxyHops es cuántos proxies hay delante cuando sus IP no se
+	// conocen (DEPLOY-02, Heroku: 1); excluyente con TrustedProxies.
+	TrustedProxyHops int
 }
 
 // NewRouter construye el árbol de rutas Chi.
 func NewRouter(opts RouterOptions) http.Handler {
 	r := chi.NewRouter()
-	r.Use(chimw.ClientIP(opts.TrustedProxies))
+	r.Use(chimw.ClientIP(opts.TrustedProxies, opts.TrustedProxyHops))
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(corsHandler(opts.AllowedOrigins))

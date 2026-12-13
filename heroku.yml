@@ -1,0 +1,24 @@
+# Despliegue en Heroku (stack container): heroku stack:set container -a junkbox
+#
+# - web: la imagen server. Escucha en PORT, que asigna Heroku (DEPLOY-01).
+# - release: antes de activar cada versión aplica las migraciones pendientes
+#   con DATABASE_URL. Si fallan, la versión nueva no se publica.
+#
+# Las imágenes son distroless (sin shell): Heroku ejecuta su ENTRYPOINT y le
+# pasa "command" como argumentos, así que release corre
+# "/junkbox-backend migrate up".
+#
+# Config vars: DATABASE_URL (la pone el add-on), TRUSTED_PROXY_HOPS=1
+# (DEPLOY-02), JWT_SECRET y las del README. HTTP_ADDR no se define.
+build:
+  docker:
+    web:
+      dockerfile: Dockerfile
+      target: server
+    release:
+      dockerfile: Dockerfile
+      target: release
+release:
+  image: release
+  command:
+    - up

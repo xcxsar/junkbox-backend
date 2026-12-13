@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os/signal"
 	"syscall"
@@ -35,7 +36,7 @@ var serverCmd = &cobra.Command{
 }
 
 func init() {
-	serverCmd.Flags().String("addr", "", "dirección de escucha HTTP (default: config HTTP_ADDR o :8080)")
+	serverCmd.Flags().String("addr", "", "dirección de escucha HTTP (default: HTTP_ADDR, :$PORT o :8080)")
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -46,7 +47,7 @@ func runServer(cmd *cobra.Command) {
 		fatalf("config: %v", err)
 	}
 	if addr, _ := cmd.Flags().GetString("addr"); addr != "" {
-		cfg.HTTPAddr = addr
+		cfg.HTTPAddr, cfg.HTTPAddrSource = addr, "--addr"
 	}
 
 	// 2. Pool de conexiones y queries SQLC.
@@ -200,23 +201,24 @@ func runServer(cmd *cobra.Command) {
 
 	// 6. Router y servidor HTTP con shutdown elegante.
 	handler := httpapi.NewRouter(httpapi.RouterOptions{
-		Auth:           httpapi.NewAuthHandler(authSvc, jwtManager),
-		Music:          httpapi.NewMusicHandler(musicSvc),
-		Account:        httpapi.NewAccountHandler(accountSvc),
-		Ratings:        httpapi.NewRatingHandler(ratingSvc),
-		Reviews:        httpapi.NewReviewHandler(reviewSvc),
-		Home:           httpapi.NewHomeHandler(recommendationSvc),
-		Social:         httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
-		Profile:        httpapi.NewProfileHandler(profileSvc, accountSvc),
-		Avatars:        httpapi.NewAvatarHandler(avatarSvc),
-		Previews:       previewHandler,
-		PreviewIPLimit: cfg.PreviewIPLimit,
-		Preferences:    httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
-		Spotify:        httpapi.NewSpotifyHandler(spotifyLinkSvc, cfg.FrontendURL),
-		JWT:            jwtManager,
-		Revocation:     revocationChecker,
-		AllowedOrigins: cfg.CORSAllowedOrigins,
-		TrustedProxies: cfg.TrustedProxies,
+		Auth:             httpapi.NewAuthHandler(authSvc, jwtManager),
+		Music:            httpapi.NewMusicHandler(musicSvc),
+		Account:          httpapi.NewAccountHandler(accountSvc),
+		Ratings:          httpapi.NewRatingHandler(ratingSvc),
+		Reviews:          httpapi.NewReviewHandler(reviewSvc),
+		Home:             httpapi.NewHomeHandler(recommendationSvc),
+		Social:           httpapi.NewSocialHandler(feedSvc, socialSvc, commentSvc, suggestionSvc),
+		Profile:          httpapi.NewProfileHandler(profileSvc, accountSvc),
+		Avatars:          httpapi.NewAvatarHandler(avatarSvc),
+		Previews:         previewHandler,
+		PreviewIPLimit:   cfg.PreviewIPLimit,
+		Preferences:      httpapi.NewPreferencesHandler(services.NewPreferencesService(queries)),
+		Spotify:          httpapi.NewSpotifyHandler(spotifyLinkSvc, cfg.FrontendURL),
+		JWT:              jwtManager,
+		Revocation:       revocationChecker,
+		AllowedOrigins:   cfg.CORSAllowedOrigins,
+		TrustedProxies:   cfg.TrustedProxies,
+		TrustedProxyHops: cfg.TrustedProxyHops,
 	})
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -224,9 +226,15 @@ func runServer(cmd *cobra.Command) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	// El puerto se abre antes del log (DEPLOY-01): así el log solo dice que
+	// escucha cuando es cierto, y un puerto ocupado o inválido falla aquí.
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		fatalf("http: escuchar en %s (%s): %v", cfg.HTTPAddr, cfg.HTTPAddrSource, err)
+	}
+	log.Printf("servidor HTTP escuchando en %s (%s)", cfg.HTTPAddr, cfg.HTTPAddrSource)
 	go func() {
-		log.Printf("servidor HTTP escuchando en %s", cfg.HTTPAddr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fatalf("http: %v", err)
 		}
 	}()
